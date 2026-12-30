@@ -137,6 +137,8 @@ export class Hud {
   }
   toggleShop(v = !this.shopOpen): void { if (v && this.piece >= 0) this.toggleBuild(false); this.shopOpen = v; this.shop.hidden = !v; this.shopKey = ''; }
   say(t: string, ticks = 150): void { this.msg.textContent = t; this.msgT = ticks; }
+  /** Línea en la lista de bajas. */
+  note(row: HTMLElement): void { this.feed.append(row); setTimeout(() => row.remove(), 6000); while (this.feed.children.length > 5) this.feed.firstChild!.remove(); }
 
   events(s: Sim, me: Unit): void {
     if (s.core(me.team).hitT === s.tick && s.tick - this.alertT > 900) { this.alertT = s.tick; this.say('¡Atacan tu núcleo!'); }
@@ -144,7 +146,7 @@ export class Hud {
       if (e.t === 'kill') {
         const v = s.units[e.b]!, k = e.a >= 0 ? s.units[e.a]! : null, w = WEAPONS[e.c];
         const row = h('div', {}, k && h('span', { class: `t${k.team}c` }, k.name), w ? h('img', { src: iconUrl(w.id), alt: w.name }) : h('span', { class: 'soft' }, 'cayó'), h('span', { class: `t${v.team}c` }, v.name));
-        this.feed.append(row); setTimeout(() => row.remove(), 6000); while (this.feed.children.length > 5) this.feed.firstChild!.remove();
+        this.note(row);
       } else if (e.t === 'module') { const m = s.modules[e.a]!; if (m.type !== 'nucleo') this.say(`${MODULE_NAME[m.type]} ${m.team === me.team ? 'aliad' : 'enemig'}${MASC.has(m.type) ? 'o' : 'a'} ${MASC.has(m.type) ? 'destruido' : 'destruida'}`); } else if (e.t === 'crate') this.say('Cae una caja de suministros');
       else if (e.t === 'loot' && e.b === me.id) this.say(`Has conseguido: ${WEAPONS[e.a]!.name}`);
       else if (e.t === 'siren') this.say(`${WEAPONS.find((w) => w.kind === 'strike' && w.proj === e.a)?.name ?? 'Ataque'} en camino`); else if (e.t === 'sudden') this.say('Muerte súbita: los escudos han caído', 300);

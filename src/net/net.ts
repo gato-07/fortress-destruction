@@ -15,6 +15,11 @@ function workerTimer(ms: number, fn: () => void): () => void {
   return () => { w.terminate(); URL.revokeObjectURL(url); };
 }
 const linkOf = (c: DataConnection): Link => ({ send: (s) => { if (c.open) void c.send(s); }, close: () => c.close(), backlog: () => c.dataChannel?.bufferedAmount ?? 0 });
+/** Si el otro lado desaparece sin despedirse, el navegador tarda en darlo por perdido: se corta a los 6 s sin señal. */
+function dropDead(c: DataConnection): void {
+  let t = 0; const pc = c.peerConnection;
+  pc.addEventListener('iceconnectionstatechange', () => { clearTimeout(t); if (pc.iceConnectionState === 'disconnected') t = window.setTimeout(() => c.close(), 6000); });
+}
 
 export class Net {
   private peer: Peer | null = null; private room: Room | null = null; private out: ((json: string) => void) | null = null; private timer = 0;
@@ -37,7 +42,7 @@ export class Net {
     });
     peer.on('connection', (c) => {
       if (!this.room) { c.close(); return; }
-      const them = this.room.attach(linkOf(c));
+      const them = this.room.attach(linkOf(c)); c.on('open', () => dropDead(c));
       c.on('data', (d) => them.receive(d)); c.on('close', () => them.gone()); c.on('error', () => { c.close(); them.gone(); });
     });
     // Perder el servicio de salas no corta a quien ya está dentro: solo hay que volver a anunciarse.
@@ -56,7 +61,7 @@ export class Net {
       this.patience('No se pudo conectar con el anfitrión. Puede que una de las dos redes bloquee las conexiones directas');
       const c = peer.connect(PREFIX + code.toUpperCase(), { reliable: true, serialization: 'raw' });
       this.out = (s) => { if (c.open) void c.send(s); };
-      c.on('open', () => { if (!live()) return; joined = true; clearTimeout(this.timer); this.send({ t: 'join', name, v: __VERSION__ }); });
+      c.on('open', () => { if (!live()) return; joined = true; dropDead(c); clearTimeout(this.timer); this.send({ t: 'join', name, v: __VERSION__ }); });
       c.on('data', (d) => { if (live()) this.onMsg(JSON.parse(String(d)) as ServerMsg); });
       c.on('close', () => { if (live()) this.fail(joined ? 'Se perdió la conexión con el anfitrión' : 'No se pudo conectar con el anfitrión'); });
     });

@@ -167,7 +167,7 @@ function loop(now: number): void {
     while (acc >= TICKS_PER_TURN && frames.length && performance.now() - start < 40) {
       acc -= TICKS_PER_TURN;
       const f = frames.shift()!;
-      for (const id of f.l ?? []) { sim.makeBot(id); hud?.say(`${sim.units[id]!.name} se ha ido y lo sustituye un bot`); }
+      for (const id of f.l ?? []) { sim.makeBot(id); hud?.note(h('div', {}, `${sim.units[id]!.name} se ha ido y lo sustituye un bot`)); }
       tick(f.i); tick(f.i.map((q) => (q ? { b: q.b, x: q.x, y: q.y } : null)));
       if (sim.tick % HASH_EVERY === 0) net.send({ t: 'hash', k: sim.tick, h: sim.hash() });
     }

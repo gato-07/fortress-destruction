@@ -1,2 +1,70 @@
-# fortress-destruction
-si
+# FORTRESS DESTRUCTION
+
+Juego web 2D en pixel art. Dos equipos, una fortaleza en cada extremo del mapa y un objetivo: destruir el núcleo rival. Todo el terreno se destruye píxel a píxel, los edificios se derrumban si pierden su apoyo y los soldados son ragdolls que se pueden desmembrar.
+
+TypeScript + Canvas 2D + Vite. La física es propia y el audio se sintetiza con Web Audio, así que no hay imágenes ni sonidos externos.
+
+## Ejecutar
+
+Necesita Node 22.18 o posterior, y teclado y ratón para jugar.
+
+```bash
+npm install
+npm run dev      # desarrollo; incluye las salas online
+npm test
+npm run build && npm start   # producción en http://localhost:8080 (PORT para cambiarlo)
+```
+
+`npm start` sirve el juego y las salas online en el mismo puerto. Para jugar por Internet, despliega ese proceso donde se admitan WebSockets. Un hosting estático solo sirve para el modo con bots.
+
+## Controles
+
+| Acción | Tecla |
+| --- | --- |
+| Moverse / saltar / bajar | `A` `D` / `W` o `Espacio` / `S` |
+| Mochila cohete | Mantener salto en el aire |
+| Disparar / cavar | Clic izquierdo / clic derecho o `Mayús` |
+| Armas | `1`–`0`, rueda, `Q` |
+| Recargar, granada, detonar C4 | `R`, `G`, `E` |
+| Construir | `C`; clic coloca, rueda o números eligen, `T` gira |
+| Usar una máquina o salir de ella | `F` |
+| Dejarse caer | `X` |
+| Tienda, zoom, marcador, pausa | `B`, `Z`, `Tab`, `Esc` |
+
+## Reglas
+
+- **Núcleo**: si cae, pierdes. Con los dos generadores en pie solo recibe el 20 % del daño; con uno, el 50 %.
+- **Bóveda**: +3 de oro por segundo; si la destruyen, cada rival cobra 250. **Cuartel**: acorta la reaparición. **Torretas**: se pueden reconstruir.
+- **Oro**: ingreso pasivo, bajas, demolición, vetas del subsuelo y cajas en paracaídas.
+- **Tienda**: dentro de tu fortaleza o mientras esperas a reaparecer. Lo comprado se conserva al morir, salvo casco y chaleco.
+- **Muerte súbita** a los 8 minutos: caen los escudos, los núcleos se desgastan y llueven meteoritos.
+
+## Construcción
+
+Se construye en cualquier sitio, a menos de 130 px del soldado y con apoyo. Las estructuras son terreno: se rompen, arden y se derrumban igual que las fortalezas, y el kit de reparación las rehace.
+
+- **Estructuras**: muros de madera, hormigón y acero, pasarela, losa, escalera, pilar, puerta y fortín.
+- **Máquinas** (con máximo por equipo): cañón de bala humana, mortero fijo, ametralladora fija, torreta automática, extractor de oro y trampolín. Se pueden desmontar por la mitad de su precio.
+- **Cañón y mortero**: el cursor marca dirección y fuerza, y se ve la trayectoria. En vuelo, `A`/`D` corrigen y el salto corta.
+
+## Velocidad de excavado
+
+En píxeles por segundo, medida con `tests/dig.prueba.ts` como guardia:
+
+| | Tierra | Piedra | Ladrillo | Hormigón | Acero |
+| --- | --- | --- | --- | --- | --- |
+| Pico | 24 | 8 | 10 | 6 | 5 |
+| Taladro | 43 | 16 | 18 | 12 | 9 |
+
+## Cómo está hecho
+
+| Carpeta | Contenido |
+| --- | --- |
+| `src/sim` | Simulación pura y determinista: terreno, estructura, ragdolls, armas, bots |
+| `src/client` | Render, partículas, audio, controles, interfaz, red |
+| `server` | Salas WebSocket y servidor de producción |
+
+- **Estructura** (`terrain.ts`): el apoyo se propaga desde la roca madre en bloques de 4×4. Avanzar en horizontal gasta presupuesto según el material y cada bloque soporta un peso máximo. Lo que queda sin apoyo se parte en trozos que caen, dañan y se convierten en escombros. La tierra aguanta sobre túneles de hasta 40 px.
+- **Online**: el servidor no simula, solo ordena las entradas de cada turno (30 por segundo) y las reparte. Cada cliente ejecuta la misma partida. Por eso `src/sim` no puede usar `Math.random`, `Math.sin` ni similares; hay una prueba que lo vigila, y los clientes comparan una huella del estado cada 10 segundos.
+
+Para añadir un arma basta una entrada en `weapons.ts` y su sprite en `sprites.ts`. Para una fortaleza, una función en `fortress.ts` (los planos van a escala 1 y `FORT_SCALE` los agranda). Para una pieza de construcción, una entrada en `build.ts`.

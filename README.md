@@ -10,12 +10,18 @@ Necesita Node 22.18 o posterior, y teclado y ratón para jugar.
 
 ```bash
 npm install
-npm run dev      # desarrollo; incluye las salas online
+npm run dev      # desarrollo
 npm test
-npm run build && npm start   # producción en http://localhost:8080 (PORT para cambiarlo)
+npm run build && npm start   # producción en http://localhost:8080
 ```
 
-`npm start` sirve el juego y las salas online en el mismo puerto. Para jugar por Internet, despliega ese proceso donde se admitan WebSockets. Un hosting estático solo sirve para el modo con bots.
+Es una web estática: basta con publicar `dist/` (en Vercel, la configuración por defecto de Vite). No hay servidor propio.
+
+## Jugar online
+
+Un jugador crea la sala y comparte el código de 4 letras; los demás se unen con él. La partida va directamente entre navegadores (WebRTC) y la sala vive en la pestaña del anfitrión: si la cierra, se acaba para todos.
+
+Para que los navegadores se encuentren se usa el servicio público y gratuito de [PeerJS](https://peerjs.com); la partida no pasa por él. Algunas redes (empresas, universidades, ciertos datos móviles) bloquean las conexiones directas; ahí haría falta un servidor TURN propio.
 
 ## Controles
 
@@ -61,10 +67,10 @@ En píxeles por segundo, medida con `tests/dig.prueba.ts` como guardia:
 | Carpeta | Contenido |
 | --- | --- |
 | `src/sim` | Simulación pura y determinista: terreno, estructura, ragdolls, armas, bots |
-| `src/client` | Render, partículas, audio, controles, interfaz, red |
-| `server` | Salas WebSocket y servidor de producción |
+| `src/client` | Render, partículas, audio, controles, interfaz |
+| `src/net` | Conexión entre navegadores y sala del anfitrión |
 
 - **Estructura** (`terrain.ts`): el apoyo se propaga desde la roca madre en bloques de 4×4. Avanzar en horizontal gasta presupuesto según el material y cada bloque soporta un peso máximo. Lo que queda sin apoyo se parte en trozos que caen, dañan y se convierten en escombros. La tierra aguanta sobre túneles de hasta 40 px.
-- **Online**: el servidor no simula, solo ordena las entradas de cada turno (30 por segundo) y las reparte. Cada cliente ejecuta la misma partida. Por eso `src/sim` no puede usar `Math.random`, `Math.sin` ni similares; hay una prueba que lo vigila, y los clientes comparan una huella del estado cada 10 segundos.
+- **Online**: la sala del anfitrión no simula, solo ordena las entradas de cada turno (30 por segundo) y las reparte. Cada cliente ejecuta la misma partida. Por eso `src/sim` no puede usar `Math.random`, `Math.sin` ni similares; hay una prueba que lo vigila, y los clientes comparan una huella del estado cada 10 segundos.
 
 Para añadir un arma basta una entrada en `weapons.ts` y su sprite en `sprites.ts`. Para una fortaleza, una función en `fortress.ts` (los planos van a escala 1 y `FORT_SCALE` los agranda). Para una pieza de construcción, una entrada en `build.ts`.

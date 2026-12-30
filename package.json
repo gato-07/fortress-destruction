@@ -9,17 +9,16 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "start": "node server/index.ts",
+    "start": "vite preview --port 8080",
     "test": "vitest run"
   },
   "dependencies": {
     "@fontsource/jersey-15": "^6.0.0",
     "@fontsource/press-start-2p": "^6.0.0",
-    "ws": "^8.23.4"
+    "peerjs": "^1.5.5"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/ws": "^8.18.2",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"

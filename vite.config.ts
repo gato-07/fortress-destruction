@@ -1,12 +1,14 @@
-import type { Server } from 'node:http';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
-import { attachRelay } from './server/relay.ts';
 
-// En desarrollo, el propio servidor de Vite atiende también las salas online.
+// Dos navegadores solo simulan lo mismo si comparten simulación y protocolo: la sala rechaza otras huellas.
+const hash = createHash('sha256');
+for (const f of [...readdirSync('src/sim').sort().map((n) => `src/sim/${n}`), 'src/protocol.ts', 'src/net/room.ts']) hash.update(readFileSync(f, 'utf8').replaceAll('\r', ''));
+
 export default defineConfig({
   base: './',
-  // Sufijo propio para que `npm test` de la raíz del repositorio (otro juego) no recoja estas pruebas.
+  define: { __VERSION__: JSON.stringify(hash.digest('hex').slice(0, 12)) },
   // Node carga los .ts directamente: la simulación corre a velocidad real en las pruebas.
   test: { include: ['tests/*.prueba.ts'], testTimeout: 60000, experimental: { viteModuleRunner: false } },
-  plugins: [{ name: 'salas-online', apply: 'serve', configureServer(s) { if (s.httpServer && !process.env.VITEST) { const off = attachRelay(s.httpServer as Server); s.httpServer.on('close', off); } } }],
 });

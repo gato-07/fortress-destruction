@@ -3,7 +3,7 @@ import '@fontsource/jersey-15/400.css';
 import './style.css';
 import { Audio } from './client/audio.ts';
 import { Controls } from './client/input.ts';
-import { Net } from './client/net.ts';
+import { Net } from './net/net.ts';
 import { Renderer } from './client/render.ts';
 import { h, help, Hud, lobbyTeams, matchForm, scoreboard } from './client/ui.ts';
 import { BOT_NAMES, HASH_EVERY, TICKS_PER_TURN, type RoomConfig, type ServerMsg } from './protocol.ts';
@@ -79,10 +79,10 @@ function online(err = ''): void {
     prefs.name = name.value.trim(); save();
     if (join && code.value.trim().length !== 4) { msg.textContent = 'El código tiene 4 letras'; return; }
     msg.textContent = 'Conectando…';
-    net.connect(join ? { t: 'join', name: prefs.name, room: code.value.trim() } : { t: 'create', name: prefs.name });
+    if (join) net.join(prefs.name, code.value.trim()); else net.host(prefs.name);
   };
   show(sheet('Jugar online', [h('div', { class: 'field' }, h('label', {}, 'Nombre', name)),
-    h('div', { class: 'forts' }, h('div', { class: 'field' }, h('h3', {}, 'Crear una sala'), h('p', { class: 'soft' }, 'Recibes un código para compartir. Hasta 4 contra 4; los huecos los ocupan bots.'), btn('Crear sala', () => go(false), 'main')),
+    h('div', { class: 'forts' }, h('div', { class: 'field' }, h('h3', {}, 'Crear una sala'), h('p', { class: 'soft' }, 'Recibes un código para compartir. La partida corre en tu navegador: no cierres la pestaña. Hasta 4 contra 4; los huecos los ocupan bots.'), btn('Crear sala', () => go(false), 'main')),
       h('div', { class: 'field' }, h('h3', {}, 'Unirse con código'), h('label', {}, 'Código de la sala', code), btn('Unirse', () => go(true)))), msg], [btn('Volver', menu)]));
 }
 function showLobby(): void {
@@ -113,12 +113,11 @@ net.onMsg = (m) => {
     case 'lobby': lobby = m; if (mode !== 'demo') demo(); showLobby(); break;
     case 'start': begin('online', m.cfg, m.slot); break;
     case 'f': if (mode === 'online') frames.push({ i: m.i.map(([b, x, y, c]) => ({ b, x, y, c })), l: m.l }); break;
-    case 'host': if (lobby) lobby.host = m.host; if (ended && mode === 'online') { ui.querySelector('.screen')?.remove(); finish(); } break;
     case 'desync': hud?.say('Aviso: tu partida se ha desincronizado', 400); break;
     case 'err': net.close(); online(m.m); break;
   }
 };
-net.onClose = () => { lobby = null; if (mode === 'online') demo(); online('Se perdió la conexión con el servidor'); };
+net.onClose = (why) => { lobby = null; if (mode === 'online') demo(); online(why); };
 
 ctl.onKey = (code) => {
   if (mode === 'demo') return false;

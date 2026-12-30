@@ -34,6 +34,7 @@ const ART: Record<string, string[]> = {
   botiquin: ['..kkkk..', 'kkkkkkkk', 'kwwrrwwk', 'kwrrrrwk', 'kwrrrrwk', 'kwwrrwwk', 'kkkkkkkk'],
   chaleco: ['kk.kk.kk', 'knkkkknk', 'knNNNNnk', 'knNnnNnk', 'knNNNNnk', '.knnnnk.', '.kkkkkk.'],
   casco: ['..kkkk..', '.knNNnk.', 'knNNNNnk', 'knnnnnnk', 'kkkkkkkk', 'k......k'],
+  mochila: ['.kkkkkkkk.', 'kGwGkkGwGk', 'kGwGrrGwGk', 'kGwGrrGwGk', 'kGGGkkGGGk', 'kgggkkgggk', 'kkkk..kkkk', '.oYo..oYo.', '..o....o..'],
   propulsor: ['.kk..kk.', 'kGwkkGwk', 'kGGkkGGk', 'kggkkggk', '.kk..kk.', '.oY..oY.', '..o...o.'],
   mercenario: ['.kkkkk.', 'kyyyyyk', 'kkkkkkk', '.kskks.', '.kssssk', '.kkSSk.', 'kNNNNNk', 'kkkkkkk'],
   torretas: ['kkkkk....', 'kgGGkkkkk', 'kgGrRGwwk', 'kgGGkkkkk', '.kkkk....', '.kgGgk...', 'kkkkkkk..'],
@@ -90,15 +91,15 @@ export function sprite(key: string, team = 0): HTMLCanvasElement {
 }
 const STEPS = 32;
 /** Rotación por vecino más próximo: mantiene el píxel limpio en cualquier ángulo. */
-export function drawRot(g: CanvasRenderingContext2D, key: string, team: number, x: number, y: number, a: number, flip: boolean, px: number, py: number): void {
-  const n = ((Math.round((a / (Math.PI * 2)) * STEPS) % STEPS) + STEPS) % STEPS, k = `${key}${team}|${n}|${flip ? 1 : 0}|${px},${py}`;
+export function drawRot(g: CanvasRenderingContext2D, key: string, team: number, x: number, y: number, a: number, flip: boolean, px: number, py: number, z = 1): void {
+  const n = ((Math.round((a / (Math.PI * 2)) * STEPS) % STEPS) + STEPS) % STEPS, k = `${key}${team}|${n}|${flip ? 1 : 0}|${px},${py}|${z}`;
   let c = cache.get(k);
   if (!c) {
-    const s = sprite(key, team), R = Math.ceil(Math.hypot(Math.max(px, s.width - px), Math.max(py, s.height - py))) + 1;
+    const s = sprite(key, team), R = Math.ceil(Math.hypot(Math.max(px, s.width - px), Math.max(py, s.height - py)) * z) + 1;
     const src = s.getContext('2d')!.getImageData(0, 0, s.width, s.height), [out, og] = canvas(R * 2, R * 2), dst = og.createImageData(R * 2, R * 2);
     const an = (n / STEPS) * Math.PI * 2, co = Math.cos(an), si = Math.sin(an);
     for (let j = 0; j < R * 2; j++) for (let i = 0; i < R * 2; i++) {
-      const dx = i + 0.5 - R, dy = j + 0.5 - R, u = Math.floor(dx * co + dy * si + px), v0 = -dx * si + dy * co, v = Math.floor((flip ? -v0 : v0) + py);
+      const dx = (i + 0.5 - R) / z, dy = (j + 0.5 - R) / z, u = Math.floor(dx * co + dy * si + px), v0 = -dx * si + dy * co, v = Math.floor((flip ? -v0 : v0) + py);
       if (u < 0 || v < 0 || u >= s.width || v >= s.height) continue;
       const o = (v * s.width + u) * 4, d = (j * R * 2 + i) * 4;
       for (let q = 0; q < 4; q++) dst.data[d + q] = src.data[o + q]!;
@@ -109,12 +110,12 @@ export function drawRot(g: CanvasRenderingContext2D, key: string, team: number, 
   g.drawImage(c, Math.round(x - c.width / 2), Math.round(y - c.height / 2));
 }
 export function iconUrl(id: number): string { return sprite(WEAPONS[id]!.key).toDataURL(); }
-const FLAT: Record<number, string> = { [M.WOOD]: '#7a4d2a', [M.CONCRETE]: '#85858c', [M.METAL]: '#606c82', [M.PLATFORM]: '#936238', [M.COLUMN]: '#54607a' };
+const FLAT: Record<number, string> = { [M.WOOD]: '#7a4d2a', [M.CONCRETE]: '#85858c', [M.METAL]: '#606c82', [M.PLATFORM]: '#936238', [M.COLUMN]: '#54607a', [M.LADDER]: '#a3682f' };
 /** Icono de una pieza: las máquinas tienen sprite y las estructuras se dibujan con su propia forma. */
 export function buildIcon(d: BuildDef, team: number): string {
   if (d.kind !== 'estructura') return sprite(d.key).toDataURL();
   const [c, g] = canvas(d.w / 2 + 2, d.h / 2 + 2);
-  const at = (i: number, j: number): string => { const m = i < 0 || j < 0 || i >= d.w || j >= d.h ? 0 : d.cell(i, j); return m ? FLAT[m] ?? TEAM[team]!.main : ''; };
+  const at = (i: number, j: number): string => { const m = i < 0 || j < 0 || i >= d.w || j >= d.h || (d.key === 'b_escala' && i > 1 && i < 6 && j % 6 > 1) ? 0 : d.cell(i, j); return m ? FLAT[m] ?? TEAM[team]!.main : ''; };
   for (let j = -2; j < d.h + 2; j += 2) for (let i = -2; i < d.w + 2; i += 2) {
     const k = at(i, j); g.fillStyle = k || '#17131f';
     if (!k && !at(i - 2, j) && !at(i + 2, j) && !at(i, j - 2) && !at(i, j + 2)) continue;

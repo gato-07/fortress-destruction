@@ -5,12 +5,12 @@ import type { Decor } from '../sim/fortress.ts';
 import { BG, FORT, M } from '../sim/materials.ts';
 import { hash2 } from '../sim/math.ts';
 import type { GameEvent, Module, Sim } from '../sim/sim.ts';
-import { MAX_HP, pose, type Unit } from '../sim/unit.ts';
+import { MAX_HP, MID, PACK_HP, pose, type Unit } from '../sim/unit.ts';
 import { P, W, WEAPONS } from '../sim/weapons.ts';
 import { Backdrop } from './backdrop.ts';
 import { LightMap } from './light.ts';
 import { BIOME, css, TerrainPainter } from './paint.ts';
-import { BOLT, DUST, FIRE, K, Particles, SMOKE, VOID } from './particles.ts';
+import { BOLT, DUST, FIRE, GORE, K, Particles, SMOKE, VOID } from './particles.ts';
 import { canvas, drawRot, sprite, TEAM, text } from './sprites.ts';
 
 interface Label { x: number; y: number; t: string; c: string; life: number }
@@ -18,6 +18,7 @@ interface Bolt { x: number; y: number; x2: number; y2: number; life: number; max
 /** Pieza que el jugador está a punto de colocar. */
 export interface Ghost { id: number; flip: boolean; x: number; y: number }
 const OUT = '#17131f';
+const BIG = 1.15; // los sprites del cuerpo crecen lo mismo que el esqueleto
 const px = new Float64Array(11), py = new Float64Array(11);
 const R = Math.random;
 
@@ -57,11 +58,9 @@ export class Renderer {
   }
 
   private blood(x: number, y: number, n: number, dx = 0, dy = 0): void {
-    for (let i = 0; i < n; i++) {
-      if (this.gore) this.fx.add(K.BLOOD, x, y, dx + (R() - 0.5) * 2.6, dy + (R() - 0.8) * 2.2, 50 + R() * 50, R() < 0.25 ? 2 : 1, 0.16, R() < 0.5 ? '#b32a2a' : '#8f1f24');
-      else this.fx.add(K.SPARK, x, y, (R() - 0.5) * 2, (R() - 0.7) * 2, 14, 1, 0.1, '#ffffff');
-    }
-    if (this.gore && n > 12) this.fx.smoke(x, y, 4, 3, 6, ['#8f1f24', '#6b1a20'], 0.1);
+    if (!this.gore) { for (let i = 0; i < Math.min(n, 24); i++) this.fx.add(K.SPARK, x, y, (R() - 0.5) * 2, (R() - 0.7) * 2, 14, 1, 0.1, '#ffffff'); return; }
+    for (let i = 0; i < n; i++) { const z = R(); this.fx.add(K.BLOOD, x, y, dx + (R() - 0.5) * 3, dy + (R() - 0.8) * 2.6, 60 + R() * 60, z < 0.1 ? 3 : z < 0.4 ? 2 : 1, 0.16, GORE[(R() * GORE.length) | 0]!); }
+    if (n > 10) this.fx.smoke(x, y, Math.min(9, n >> 3) + 2, 3.5, 9, GORE.slice(1), 0.1);
   }
   private tint(m: number, x: number, y: number): string { return css(this.paint!.color(m, (x + R() * 40) | 0, (y + R() * 40) | 0, x < this.sim!.terrain.w / 2 ? 0 : 1)); }
   private debris(x: number, y: number, m: number, n: number, v = 1.6, big = 0.3): void {
@@ -126,9 +125,11 @@ export class Renderer {
           for (let i = 0; i < Math.min(6, e.b); i++) fx.add(K.COIN, e.x, e.y, (R() - 0.5) * 2, -1.4 - R(), 44, 1, 0.12, '#f2b632');
         } break;
         case 'slam': if (on) { this.debris(e.x, e.y, s.terrain.get(e.x, e.y) || M.STONE, Math.min(16, 3 + e.a / 14), 3, 0.5); fx.smoke(e.x, e.y, 4, 4, 14, DUST, 0.15); if (e.a) { quake(3.5); fx.sparks(e.x, e.y, 6, 3, FIRE, e.c, 2); } this.rings.push({ x: e.x, y: e.y, r: 18, life: 7, max: 7, c: '#ffffff' }); } break;
-        case 'hit': if (on) { this.blood(e.x, e.y, Math.min(16, 3 + e.a * 0.35), Math.cos(e.c) * 1.2, Math.sin(e.c)); if (e.a >= 4) this.label(e.x + (R() - 0.5) * 10, e.y - 14, String(Math.round(e.a)), me && e.b === me.id ? '#ff7a5c' : '#ffffff'); } break;
-        case 'sever': this.blood(e.x, e.y, 26, 0, -0.6); break;
-        case 'kill': this.blood(e.x, e.y, 24, 0, -0.5); break;
+        case 'hit': if (on) { this.blood(e.x, e.y, Math.min(34, 5 + e.a * 0.8), Math.cos(e.c) * 1.2, Math.sin(e.c)); if (this.gore && e.a > 5) { fx.spray(e.x, e.y, Math.min(30, e.a), e.c, 0.8, 4.2); if (e.a > 30) fx.gibs(e.x, e.y, 3, 2); } if (e.a >= 4) this.label(e.x + (R() - 0.5) * 10, e.y - 14, String(Math.round(e.a)), me && e.b === me.id ? '#ff7a5c' : '#ffffff'); } break;
+        case 'sever': this.blood(e.x, e.y, 60, 0, -0.8); if (this.gore) { fx.gibs(e.x, e.y, 6, 2.4); fx.emit(50, (t) => { if (t % 2 === 0) fx.spray(e.x, e.y, 2, -1.57 + Math.sin(t * 0.3) * 0.5, 0.5, 3.4 * (1 - t / 60)); }); } break;
+        case 'kill': this.blood(e.x, e.y, 80, 0, -0.7); if (this.gore) { fx.spray(e.x, e.y, 50, -1.57, 3, 4.6); fx.gibs(e.x, e.y, 16, 3.2); if (on) quake(2); } break;
+        case 'pack': fx.sparks(e.x, e.y, 26, 4.4, FIRE); fx.emit(26, () => { fx.add(K.DISC, e.x + (R() - 0.5) * 8, e.y - R() * 12, (R() - 0.5) * 2, -1.4 - R(), 16, 3, 0, FIRE); fx.smoke(e.x, e.y - 6, 1, 4, 8); }); for (let i = 0; i < 8; i++) fx.add(K.CHUNK, e.x, e.y, (R() - 0.5) * 5, -2 - R() * 3, 90, 3, 0.16, i % 2 ? '#7a8299' : '#c23a2e'); this.label(e.x, e.y - 20, 'mochila rota', '#ff9a84', 70); break;
+        case 'empty': if (me && e.b === me.id) this.label(e.x, e.y - 8, 'sin municion', '#ff9a84', 34); break;
         case 'helmet': fx.add(K.CHUNK, e.x, e.y, (R() - 0.5) * 3, -3, 80, 4, 0.16, '#62a354'); fx.sparks(e.x, e.y, 8, 2.6); this.label(e.x, e.y - 8, 'casco', '#a6e08a'); break;
         case 'gold': if (me && e.b === me.id) { this.label(e.x, e.y, `+${e.a}`, '#ffd75e', 70); for (let i = 0; i < Math.min(12, 4 + e.a / 25); i++) fx.add(K.COIN, e.x, e.y + 8, (R() - 0.5) * 2.4, -1.2 - R() * 1.4, 46, 1, 0.12, '#f2b632'); } break;
         case 'thud': if (on) { quake(Math.min(4, e.a / 160)); fx.smoke(e.x, e.y + 6, Math.min(9, 1 + e.a / 30), 3, 18, DUST, 0.12); } break;
@@ -156,19 +157,25 @@ export class Renderer {
   tickFx(): void {
     this.frame++;
     const s = this.sim!, { fx, frame } = this;
-    fx.step(s.terrain, (x, y) => this.paint!.addStain(x, y));
+    fx.step(s.terrain, (x, y, z) => this.paint!.splat(x | 0, y | 0, z));
     for (const l of this.labels) { l.life--; l.y -= 0.35; } this.labels = this.labels.filter((l) => l.life > 0);
     for (const r of this.bolts) r.life--; this.bolts = this.bolts.filter((r) => r.life > 0);
     for (const r of this.rings) r.life--; this.rings = this.rings.filter((r) => r.life > 0);
     for (const u of s.units) {
       if (!u.alive) continue;
-      if (u.jet) { for (const o of [-1, 1]) fx.add(K.DISC, u.x - u.facing * 5 + o, u.y - 9, (R() - 0.5) * 0.5, 1.6 + R(), 9 + R() * 6, 2.2, 0, FIRE); if (frame % 3 === 0) fx.add(K.PUFF, u.x - u.facing * 5, u.y - 2, (R() - 0.5) * 0.4, 0.7, 26, 2, -0.004, SMOKE); if (frame % 4 === 0) fx.sparks(u.x - u.facing * 5, u.y - 6, 1, 1.8, FIRE, 1.57, 0.8); }
+      if (u.jet) { const jx = u.x - u.facing * 8; for (const o of [-2, 2]) for (let k = 0; k < 2; k++) fx.add(K.DISC, jx + o, u.y - 7, (R() - 0.5) * 0.6, 2 + R() * 1.4, 10 + R() * 7, 2.8, 0, FIRE); if (frame % 2 === 0) fx.add(K.PUFF, jx, u.y + 1, (R() - 0.5) * 0.5, 0.8, 30, 2.6, -0.004, SMOKE); if (frame % 3 === 0) fx.sparks(jx, u.y - 4, 1, 2, FIRE, 1.57, 0.8); }
+      if (u.pack > 0 && u.pack < PACK_HP * 0.6 && frame % 6 === 0) { fx.smoke(u.x - u.facing * 8, u.y - 20, 1, 2.4, 3); if (R() < 0.4) fx.sparks(u.x - u.facing * 8, u.y - 15, 3, 2, BOLT); }
       if (u.fly) { fx.add(K.DISC, u.x - u.vx, u.y - 10 - u.vy, (R() - 0.5) * 0.4, (R() - 0.5) * 0.4, 14 + R() * 10, 4, 0, FIRE); fx.add(K.PUFF, u.x - u.vx * 1.5, u.y - 10 - u.vy * 1.5, 0, -0.1, 40, 4, 0, SMOKE); fx.sparks(u.x, u.y - 10, 1, 1.5); }
       if (u.burn > 0 && frame % 2 === 0) { fx.add(K.DISC, u.x + (R() - 0.5) * 8, u.y - R() * 20, 0, -0.6, 16, 2.4, 0, FIRE); if (frame % 6 === 0) fx.embers(u.x, u.y - 12, 1, 8); }
-      if (u.bleed > 0 && frame % 9 === 0) this.blood(u.x, u.y - 9, 1);
+      if (u.bleed > 0 && frame % 4 === 0) this.blood(u.x, u.y - 10, 2); else if (u.hp < 35 && frame % 16 === 0) this.blood(u.x, u.y - MID, 1);
       if (u.ground && !u.body && Math.abs(u.vx) > 1.5 && frame % 9 === u.id % 9) fx.add(K.PUFF, u.x - u.facing * 3, u.y - 1, -u.vx * 0.15, -0.15, 18 + R() * 10, 1.6, 0, DUST);
     }
-    for (const b of s.bodies) if (b.bleed > 0 && frame % 3 === 0 && b.mask) { const st = STICKS.find((q) => b.mask & q[3])!; this.blood(b.x[st[0]]!, b.y[st[0]]!, 1); }
+    for (const b of s.bodies) if (b.bleed > 0 && b.mask) {
+      const st = STICKS.find((q) => b.mask & q[3])!, x = b.x[st[0]]!, y = b.y[st[0]]!;
+      if (frame % 3 === 0) this.blood(x, y, 1);
+      // El muñón bombea a latidos.
+      if (this.gore && frame % 26 < 7) this.fx.spray(x, y, 1, Math.atan2(y - b.y[st[1]]!, x - b.x[st[1]]!), 0.5, 2.6);
+    }
     for (const p of s.projs) {
       const jet = p.type === P.ROCKET || p.type === P.PIERCE || p.type === P.GUIDED || p.type === P.MICRO;
       if (jet || p.type === P.NUKE || p.type === P.METEOR) { const z = p.type === P.NUKE || p.type === P.METEOR ? 5 : p.type === P.MICRO ? 1.6 : 2.6; fx.add(K.DISC, p.x, p.y, (R() - 0.5) * 0.4, (R() - 0.5) * 0.4, 9 + R() * 8, z, -0.01, FIRE); if (frame % 2 === 0) fx.add(K.PUFF, p.x, p.y, (R() - 0.5) * 0.3, -0.05, 26 + R() * 26, z * 0.9, -0.002, SMOKE); }
@@ -205,7 +212,7 @@ export class Renderer {
     for (const d of this.decor()) if (vis(d.x, d.y, 50)) this.ornament(d);
     for (const m of s.modules) if (vis(m.x, m.y, 60)) this.module(m);
     for (const c of s.crates) this.crate(c.x, Math.round(c.y), c.open);
-    for (const b of s.bodies) if (vis(b.x[2]!, b.y[2]!)) this.figure(b.x, b.y, b.mask, b.team, b.facing, b.helmet, true, b.ttl < 60 && this.frame % 4 < 2);
+    for (const b of s.bodies) if (vis(b.x[2]!, b.y[2]!)) this.figure(b.x, b.y, b.mask, b.team, b.facing, b.helmet, true, b.ttl < 60 && this.frame % 4 < 2, b.pack);
     for (const u of s.units) if (u.alive && vis(u.x, u.y)) this.unit(u, u === me, names);
     this.grass(cx, cy);
     for (const c of s.chunks) if (vis(c.x, c.y)) this.chunk(c);
@@ -332,21 +339,29 @@ export class Renderer {
     for (let i = 0; i < n; i++) { const a = (i / n) * 6.283; this.g.fillRect(Math.round(x + Math.cos(a) * r), Math.round(y + Math.sin(a) * r), 1, 1); }
   }
 
+  /** Mochila cohete de dos bombonas, pegada a la espalda (del cuello a la cadera). */
+  private jetpack(x1: number, y1: number, x2: number, y2: number, f: number): void {
+    const l = Math.hypot(x2 - x1, y2 - y1) + 0.01, c = (x2 - x1) / l, n = (y2 - y1) / l, bx = -n * f, by = c * f; // eje de la espalda
+    const at = (d: number, o: number): [number, number] => [x1 + c * d + bx * o, y1 + n * d + by * o], bar = (a: number, b: number, o: number, w: number, k: string): void => this.line(...at(a, o), ...at(b, o), w, k);
+    bar(-1, 10, 5.5, 8, OUT); bar(0, 9, 7, 3, '#7a8299'); bar(0, 9, 3.6, 3, '#5d6378'); bar(0, 7, 7.6, 1, '#cfd6e4'); bar(3, 4, 5.5, 5, '#c23a2e');
+    bar(10, 12, 7, 3, '#474b5e'); bar(10, 12, 3.6, 3, '#474b5e');
+  }
   /** Dibuja un muñeco articulado, entero o por partes. */
-  private figure(x: Float64Array, y: Float64Array, mask: number, team: number, f: number, helmet: boolean, dead: boolean, hide = false): void {
+  private figure(x: Float64Array, y: Float64Array, mask: number, team: number, f: number, helmet: boolean, dead: boolean, hide = false, pack = false): void {
     if (hide) return;
+    if (pack && mask & LIMB.TORSO) this.jetpack(x[1]!, y[1]!, x[2]!, y[2]!, f);
     const T = TEAM[team]!, seg = (a: number, b: number, w: number, c: string): void => this.line(x[a]!, y[a]!, x[b]!, y[b]!, w, c);
     // Contorno, y luego de atrás hacia delante.
-    for (const [a, b, , m] of STICKS) if (mask & m && m !== LIMB.HEAD) seg(a, b, m === LIMB.TORSO ? 7 : 4, OUT);
+    for (const [a, b, , m] of STICKS) if (mask & m && m !== LIMB.HEAD) seg(a, b, m === LIMB.TORSO ? 8 : 4, OUT);
     const arm = (e: number, h: number, c: string): void => { seg(1, e, 2, c); seg(e, h, 2, c); this.g.fillStyle = '#e0a67a'; this.g.fillRect(Math.round(x[h]! - 1), Math.round(y[h]! - 1), 2, 2); };
     const leg = (k: number, q: number, c: string): void => { seg(2, k, 2, c); seg(k, q, 2, c); this.g.fillStyle = '#2a2433'; this.g.fillRect(Math.round(x[q]! - 1), Math.round(y[q]! - 1), 3, 2); };
     if (mask & LIMB.ARM_L) arm(3, 4, T.dark);
     if (mask & LIMB.LEG_R) leg(9, 10, '#3d3a52');
     if (mask & LIMB.LEG_L) leg(7, 8, '#545070');
     if (mask & LIMB.TORSO) {
-      seg(1, 2, 5, T.main);
+      seg(1, 2, 6, T.main);
       this.line(x[1]! - f, y[1]! + 1, x[2]! - f, y[2]! - 1, 2, T.dark);
-      this.g.fillStyle = '#2a2433'; this.g.fillRect(Math.round(x[2]! - 2), Math.round(y[2]! - 1), 5, 1);
+      this.g.fillStyle = '#2a2433'; this.g.fillRect(Math.round(x[2]! - 2), Math.round(y[2]! - 1), 6, 1);
       if (this.gore) {
         this.g.fillStyle = '#b32a2a';
         for (const [l, p] of [[LIMB.HEAD, 1], [LIMB.ARM_L, 1], [LIMB.ARM_R, 1], [LIMB.LEG_L, 2], [LIMB.LEG_R, 2]] as const) if (!(mask & l)) { const o = l === LIMB.ARM_L || l === LIMB.LEG_L ? -2 : l === LIMB.HEAD ? -1 : 1; this.g.fillRect(Math.round(x[p]! + o), Math.round(y[p]! + (l === LIMB.HEAD ? -3 : 0)), 2, 2); }
@@ -354,7 +369,7 @@ export class Renderer {
     } else if (this.gore) { const st = STICKS.find((q) => mask & q[3])!; this.g.fillStyle = '#b32a2a'; this.g.fillRect(Math.round(x[st[0]]! - 1), Math.round(y[st[0]]! - 1), 3, 3); }
     if (mask & LIMB.HEAD) {
       const a = Math.atan2(y[0]! - y[1]!, x[0]! - x[1]!) + Math.PI / 2;
-      drawRot(this.g, helmet ? 'casco0' : dead ? 'ojosx' : 'cabeza' + team, team, x[0]!, y[0]! - 0.5, f > 0 ? a : a + Math.PI, f < 0, 3.5, 3.5);
+      drawRot(this.g, helmet ? 'casco0' : dead ? 'ojosx' : 'cabeza' + team, team, x[0]!, y[0]! - 0.5, f > 0 ? a : a + Math.PI, f < 0, 3.5, 3.5, BIG);
     }
     if (mask & LIMB.ARM_R && dead) arm(5, 6, T.main);
   }
@@ -363,31 +378,28 @@ export class Renderer {
     const g = this.g;
     if (u.protect > 0 && this.frame % 6 < 2) return;
     const seat = u.seat >= 0 ? this.sim!.modules[u.seat]!.type : '';
-    if (u.body) this.figure(u.body.x, u.body.y, u.limbs, u.team, u.facing, u.helmet, true);
+    if (u.body) this.figure(u.body.x, u.body.y, u.limbs, u.team, u.facing, u.helmet, true, false, u.pack > 0);
     else if (seat === 'canon') { // solo asoma la cabeza por la boca
       const x = u.x + Math.cos(u.aim) * 17, y = u.y - 12 + Math.sin(u.aim) * 17, a = u.aim + Math.PI / 2;
-      drawRot(g, u.helmet ? 'casco0' : 'cabeza' + u.team, u.team, x, y, u.facing > 0 ? a : a + Math.PI, u.facing < 0, 3.5, 3.5);
+      drawRot(g, u.helmet ? 'casco0' : 'cabeza' + u.team, u.team, x, y, u.facing > 0 ? a : a + Math.PI, u.facing < 0, 3.5, 3.5, BIG);
     } else if (u.fly) { // en plancha, con los brazos por delante
-      const c = Math.cos(u.aim), n = Math.sin(u.aim), w = Math.sin(this.frame * 0.5) * 1.5, put = (i: number, d: number, o: number): void => { px[i] = u.x + c * d - n * o; py[i] = u.y - 10 + n * d + c * o; };
+      const c = Math.cos(u.aim), n = Math.sin(u.aim), w = Math.sin(this.frame * 0.5) * 1.5, put = (i: number, d: number, o: number): void => { px[i] = u.x + c * d - n * o; py[i] = u.y - MID + n * d + c * o; };
       put(0, 9, 0); put(1, 5, 0); put(2, -2, 0); put(3, 8, 3); put(4, 13, 2); put(5, 8, -3); put(6, 13, -2); put(7, -7, 1.5); put(8, -12, 2 + w); put(9, -7, -1.5); put(10, -12, -2 - w);
       this.figure(px, py, u.limbs, u.team, u.facing, u.helmet, false);
       if (u.limbs & LIMB.ARM_R) this.line(px[1]!, py[1]!, px[6]!, py[6]!, 2, TEAM[u.team].light);
     } else {
       pose(u, px, py);
-      // Mochila cohete.
-      const bx = Math.round(px[1]! - u.facing * 4 - 1.5), by = Math.round(py[1]! + 1);
-      g.fillStyle = OUT; g.fillRect(bx - 1, by - 1, 5, 9); g.fillStyle = '#7a8299'; g.fillRect(bx, by, 3, 6); g.fillStyle = '#cfd6e4'; g.fillRect(bx, by, 1, 5); g.fillStyle = '#474b5e'; g.fillRect(bx, by + 6, 3, 1);
-      this.figure(px, py, u.limbs, u.team, u.facing, u.helmet, false);
-      if (u.armor > 0) { g.fillStyle = '#35603f'; g.fillRect(Math.round(px[1]! - 2), Math.round(py[1]! + 1), 5, 5); g.fillStyle = '#62a354'; g.fillRect(Math.round(px[1]! - 2), Math.round(py[1]! + 1), 5, 1); }
+      this.figure(px, py, u.limbs, u.team, u.facing, u.helmet, false, false, u.pack > 0);
+      if (u.armor > 0) { g.fillStyle = '#35603f'; g.fillRect(Math.round(px[1]! - 2), Math.round(py[1]! + 1), 6, 6); g.fillStyle = '#62a354'; g.fillRect(Math.round(px[1]! - 2), Math.round(py[1]! + 1), 6, 1); }
       const digging = u.swing > 0 && u.inv[u.cur]!.id !== W.MAZO, id = digging ? (u.owns(W.TALADRO) ? W.TALADRO : W.PICO) : u.inv[u.cur]!.id, c = Math.cos(u.aim), n = Math.sin(u.aim);
       const sw = (digging && id === W.PICO) || (id === W.MAZO && u.swing > 0) ? Math.sin(u.swing * 0.5) * 1.1 * u.facing : 0, jig = (id === W.TALADRO && digging) || id === W.MOTOSIERRA ? R() - 0.5 : 0;
       const h = u.limbs & LIMB.ARM_R ? 6 : 4;
-      if (!seat && u.limbs & (LIMB.ARM_R | LIMB.ARM_L)) drawRot(g, WEAPONS[id]!.key, 0, px[h]! - c * 2 + jig, py[h]! - n * 2 + jig, u.aim - sw, u.facing < 0, 4, 2.5);
+      if (!seat && u.limbs & (LIMB.ARM_R | LIMB.ARM_L)) drawRot(g, WEAPONS[id]!.key, 0, px[h]! - c * 2 + jig, py[h]! - n * 2 + jig, u.aim - sw, u.facing < 0, 4, 2.5, BIG);
       if (u.limbs & LIMB.ARM_R) { this.line(px[1]!, py[1]! + 1, px[5]!, py[5]!, 2, TEAM[u.team].light); this.line(px[5]!, py[5]!, px[6]!, py[6]!, 2, TEAM[u.team].main); g.fillStyle = '#e0a67a'; g.fillRect(Math.round(px[6]! - 1), Math.round(py[6]! - 1), 2, 2); }
     }
-    if (me) { g.fillStyle = '#ffffff'; const y = Math.round(u.y - 33 + Math.sin(this.frame * 0.1)), x = Math.round(u.x); g.fillRect(x - 2, y, 5, 1); g.fillRect(x - 1, y + 1, 3, 1); g.fillRect(x, y + 2, 1, 1); } else if (names) {
-      text(g, u.name, u.x, u.y - 34, TEAM[u.team].light);
-      if (u.hp < MAX_HP || u.limbs !== ALL_LIMBS) { const x = Math.round(u.x - 7), y = Math.round(u.y - 27); g.fillStyle = OUT; g.fillRect(x - 1, y - 1, 16, 3); g.fillStyle = u.hp > 40 ? '#7fd06a' : '#ff5a3c'; g.fillRect(x, y, Math.ceil((14 * u.hp) / MAX_HP), 1); }
+    if (me) { g.fillStyle = '#ffffff'; const y = Math.round(u.y - 37 + Math.sin(this.frame * 0.1)), x = Math.round(u.x); g.fillRect(x - 2, y, 5, 1); g.fillRect(x - 1, y + 1, 3, 1); g.fillRect(x, y + 2, 1, 1); } else if (names) {
+      text(g, u.name, u.x, u.y - 38, TEAM[u.team].light);
+      if (u.hp < MAX_HP || u.limbs !== ALL_LIMBS) { const x = Math.round(u.x - 7), y = Math.round(u.y - 31); g.fillStyle = OUT; g.fillRect(x - 1, y - 1, 16, 3); g.fillStyle = u.hp > 40 ? '#7fd06a' : '#ff5a3c'; g.fillRect(x, y, Math.ceil((14 * u.hp) / MAX_HP), 1); }
     }
   }
 

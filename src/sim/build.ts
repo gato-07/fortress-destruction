@@ -3,7 +3,7 @@ import type { ModuleType } from './fortress.ts';
 import { FORT, LOOSE, M } from './materials.ts';
 import { atan2, clamp, cos, len, sin } from './math.ts';
 import type { Module, Sim } from './sim.ts';
-import { BTN, CMD_BUILD, type Input, type Unit } from './unit.ts';
+import { BTN, CMD_BUILD, MID, UNIT_H, type Input, type Unit } from './unit.ts';
 import { P, W } from './weapons.ts';
 
 // Construcción: estructuras hechas de terreno (se rompen y se derrumban como todo lo demás)
@@ -38,7 +38,8 @@ export const B = {
   BLINDAJE: add('b_blindaje', 'Placa de acero', 110, 'Lo más duro que puedes levantar.', 8, 32, () => M.METAL, true),
   PASARELA: add('b_pasarela', 'Pasarela', 20, 'Puente de madera que se atraviesa saltando o con S.', 40, 4, () => M.PLATFORM),
   LOSA: add('b_losa', 'Losa de hormigón', 65, 'Suelo o techo macizo.', 40, 8, () => M.CONCRETE),
-  ESCALERA: add('b_escalera', 'Escalera', 40, 'Rampa para subir muros. Gírala con T.', 40, 40, (i, j) => (j >= 36 - (i >> 2) * 4 && j < 48 - (i >> 2) * 4 ? M.WOOD : M.AIR), true),
+  ESCALERA: add('b_escalera', 'Rampa', 40, 'Escalones para subir muros corriendo. Gírala con T.', 40, 40, (i, j) => (j >= 36 - (i >> 2) * 4 && j < 48 - (i >> 2) * 4 ? M.WOOD : M.AIR), true),
+  ESCALA: add('b_escala', 'Escalera de mano', 15, 'Se trepa con W y se baja con S. Encadena varias para llegar más alto.', 8, 40, () => M.LADDER, true),
   PILAR: add('b_pilar', 'Pilar', 30, 'Sostiene techos sin cortar el paso ni las balas.', 8, 40, () => M.COLUMN, true),
   PUERTA: add('b_puerta', 'Puerta', 60, 'Tu equipo y sus disparos la cruzan; el rival no.', 8, 32, () => DOOR, true),
   FORTIN: add('b_fortin', 'Fortín', 230, 'Refugio de hormigón con techo, puertas y troneras.', 52, 40, (i, j) => (j < 8 ? M.CONCRETE : i >= 8 && i < 44 ? M.AIR : j < 16 ? M.CONCRETE : j < 20 ? M.COLUMN : DOOR), true),
@@ -73,7 +74,7 @@ export function spot(s: Sim, u: Unit, id: number, flip: boolean, x: number, y: n
   const say = (m: string): void => { if (!out.deny) out.deny = m; };
   if (!u.alive) say('Estás muerto');
   if (u.seat >= 0 || u.fly) say('Ahora no');
-  if (len(x - u.x, y - (u.y - 10)) > BUILD_RANGE) say('Demasiado lejos');
+  if (len(x - u.x, y - (u.y - MID)) > BUILD_RANGE) say('Demasiado lejos');
   if (d.kind === 'quitar') {
     const m = ownMachine(s, u.team, x, y);
     if (m < 0) say('Apunta a una máquina tuya'); else { out.x = s.modules[m]!.x; out.y = s.modules[m]!.y; }
@@ -102,7 +103,7 @@ export function spot(s: Sim, u: Unit, id: number, flip: boolean, x: number, y: n
     let want = 0, touch = false, body = false;
     const put = (X: number, Y: number, m: number): boolean => {
       if (X < 0 || X >= t.w || Y < 0 || Y >= t.h || !isFree(t.get(X, Y)) || s.moduleCovers(X, Y)) return false;
-      if (m !== M.COLUMN && m !== M.PLATFORM && s.units.some((q) => q.alive && Math.abs(X + 0.5 - q.x) < 5 && Y >= q.y - 20 && Y < q.y && (q.team !== u.team || (m !== M.DOOR0 && m !== M.DOOR1)))) body = true;
+      if (m !== M.COLUMN && m !== M.PLATFORM && m !== M.LADDER && s.units.some((q) => q.alive && Math.abs(X + 0.5 - q.x) < 5.5 && Y >= q.y - UNIT_H && Y < q.y && (q.team !== u.team || (m !== M.DOOR0 && m !== M.DOOR1)))) body = true;
       out.cells.push(X, Y, m);
       if (!touch) for (const n of [t.get(X - 1, Y), t.get(X + 1, Y), t.get(X, Y - 1), t.get(X, Y + 1)]) if (!isFree(n)) touch = true;
       return true;
@@ -195,7 +196,7 @@ export function stepSeat(s: Sim, u: Unit, inp: Input): void {
   if (m.cd > 0 || !fire) return;
   if (m.type === 'canon') {
     if (!edge) return;
-    m.cd = 200; u.seat = -1; u.fly = 1; u.x = z.x; u.y = z.y + 10; u.vx = cos(z.a) * z.v; u.vy = sin(z.a) * z.v; u.ground = false; u.seenT = s.tick;
+    m.cd = 200; u.seat = -1; u.fly = 1; u.x = z.x; u.y = z.y + MID; u.vx = cos(z.a) * z.v; u.vy = sin(z.a) * z.v; u.ground = false; u.seenT = s.tick;
     s.emit('launch', z.x, z.y, W.BALA, u.id, z.a);
   } else if (m.type === 'mortero_fijo') {
     m.cd = 170; u.seenT = s.tick;
@@ -220,7 +221,7 @@ export function stepFly(s: Sim, u: Unit, inp: Input): void {
   u.jumpHeld = jump;
   const n = Math.ceil(Math.max(Math.abs(u.vx), Math.abs(u.vy), 1));
   for (let k = 0; k < n; k++) {
-    const x = u.x + u.vx / n, y = u.y + u.vy / n, cy = y - 10;
+    const x = u.x + u.vx / n, y = u.y + u.vy / n, cy = y - MID;
     const wall = t.solidShot(x, cy, u.team) || t.solidShot(x + (u.vx > 0 ? 4 : -4), cy, u.team) || t.solidShot(x, cy + (u.vy > 0 ? 5 : -5), u.team);
     const hit = wall || x < 6 || x > t.w - 6 || moduleAt(s, x, cy, u.team, 5) >= 0 || s.units.some((e) => e.team !== u.team && touchUnit(s, e, x, cy, 7) > 0);
     if (hit) { land(s, u); return; }
@@ -231,8 +232,8 @@ function land(s: Sim, u: Unit): void {
   const v = len(u.vx, u.vy), src: Src = { owner: u.id, team: u.team, w: W.BALA, sever: 1.8 }, was = u.protect;
   u.fly = 0; u.protect = 9999;
   const c = u.vx / (v + 0.01), n = u.vy / (v + 0.01);
-  explode(s, u.x + c * 8, u.y - 10 + n * 8, 18 + v * 0.9, 190, 85, src);
+  explode(s, u.x + c * 8, u.y - MID + n * 8, 18 + v * 0.9, 190, 85, src);
   u.protect = Math.max(was, 25);
-  if (u.helmet) { u.helmet = false; s.emit('helmet', u.x, u.y - 20); } else u.hp = Math.max(1, u.hp - 18);
+  if (u.helmet) { u.helmet = false; s.emit('helmet', u.x, u.y - UNIT_H); } else u.hp = Math.max(1, u.hp - 18);
   ragdoll(s, u, 50, -u.vx * 0.18, -2.4);
 }

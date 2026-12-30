@@ -22,11 +22,11 @@ export function soak(seed: number, forts: [number, number], ticks: number): numb
   return s.units.reduce((a, u) => a + u.kills, 0);
 }
 
-/** Llano despejado delante de la muralla azul. */
+/** Llano despejado, sin ruinas, entre las dos murallas. */
 export function field(o: Parameters<typeof make>[0] = {}): { s: Sim; u: Unit } {
   const s = make({ startGold: 9000, ...o }), u = s.units[0]!, t = s.terrain;
-  for (let x = 580; x < 1000; x++) for (let y = 200; y < t.ground + 6; y++) t.set(x, y, y < t.ground ? M.AIR : M.STONE);
-  u.x = 700; u.y = t.ground; run(s, 5);
+  for (let x = 580; x < 1532; x++) for (let y = 150; y < t.ground + 6; y++) t.set(x, y, y < t.ground ? M.AIR : M.STONE);
+  u.x = 700; u.y = t.ground; run(s, 14);
   return { s, u };
 }
 export const cmd = (s: Sim, u: Unit, id: number, dx: number, dy: number, flip = false): void => { s.step([{ b: 0, x: 0, y: 0, c: [encodeBuild(id, flip, u.x + dx, u.y + dy)] }]); };

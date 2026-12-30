@@ -5,12 +5,12 @@ import {
   consume, detonateC4, dig, fire, hurt, hurtModule, kill, orbital, outline, ragdoll, sees, spawnProj, startReload, stepChunks, stepProjectiles,
   type Chunk, type Projectile, type Src,
 } from './combat.ts';
-import { FORT_W, type Decor, type ModuleType } from './fortress.ts';
+import { FORT_W, type Decor, type ModuleType, type Shaft } from './fortress.ts';
 import { LOOSE, M } from './materials.ts';
 import { atan2, clamp, cos, len, Rng, sign, sin } from './math.ts';
 import type { BlastResult, Terrain } from './terrain.ts';
-import { BTN, CMD_BUILD, CMD_BUY, CMD_SELECT, HALF_W, MAX_HP, Unit, UNIT_H, type Input } from './unit.ts';
-import { MAX_MERCS, P, W, WEAPONS } from './weapons.ts';
+import { BTN, CMD_BUILD, CMD_BUY, CMD_SELECT, EYE, GUN, HALF_W, MAX_HP, MID, PACK_HP, Unit, UNIT_H, UNIT_W, type Input } from './unit.ts';
+import { AMMO_PRICE, fill, MAX_MERCS, newItem, P, W, WEAPONS } from './weapons.ts';
 import { buildWorld } from './world.ts';
 
 export interface PlayerSetup { name: string; team: 0 | 1; bot: boolean; skill: number }
@@ -37,6 +37,8 @@ export class Sim {
   readonly gates: [number, number];
   /** Adornos en coordenadas del mundo; solo los usa el cliente. */
   readonly decor: Decor[];
+  /** Escaleras de mano con las que nace el mapa; los bots las buscan para cambiar de piso. */
+  readonly ladders: readonly Shaft[];
   tick = 0;
   units: Unit[] = [];
   modules: Module[] = [];
@@ -53,8 +55,8 @@ export class Sim {
 
   constructor(cfg: MatchConfig) {
     this.cfg = cfg; this.rng = new Rng(cfg.seed);
-    const { terrain, plans } = buildWorld(cfg.seed, cfg.forts);
-    this.terrain = terrain;
+    const { terrain, plans, ladders } = buildWorld(cfg.seed, cfg.forts);
+    this.terrain = terrain; this.ladders = ladders;
     const wx = (team: number, x: number): number => (team === 0 ? x : terrain.w - x);
     this.spawns = [[wx(0, plans[0].spawn[0]), terrain.ground + plans[0].spawn[1]], [wx(1, plans[1].spawn[0]), terrain.ground + plans[1].spawn[1]]];
     this.decor = ([0, 1] as const).flatMap((team) => plans[team].decor.map((d) => ({ ...d, x: wx(team, d.x), y: terrain.ground + d.y })));
@@ -95,7 +97,7 @@ export class Sim {
   moduleCovers(x: number, y: number): boolean { return this.modules.some((m) => m.hp > 0 && Math.abs(x - m.x) < m.w / 2 && y < m.y && y >= m.y - m.h); }
   boxFree(x: number, y: number, team: number): boolean {
     const x0 = Math.floor(x) - HALF_W, y1 = Math.floor(y);
-    for (let j = y1 - UNIT_H; j < y1; j++) for (let i = x0; i < x0 + HALF_W * 2; i++) if (this.terrain.solidUnit(i, j, team)) return false;
+    for (let j = y1 - UNIT_H; j < y1; j++) for (let i = x0; i < x0 + UNIT_W; i++) if (this.terrain.solidUnit(i, j, team)) return false;
     return true;
   }
 
@@ -111,17 +113,26 @@ export class Sim {
   }
   scoreKill(victimTeam: number): void { this.teamKills[1 - victimTeam]!++; }
 
-  priceOf(u: Unit, id: number): number { return id === W.PROPULSOR ? 400 + u.fuelLevel * 250 : WEAPONS[id]!.price; }
+  /** Las armas especiales no se pierden: una vez compradas, la tienda solo vende su munición. */
+  priceOf(u: Unit, id: number): number {
+    const w = WEAPONS[id]!;
+    return id === W.PROPULSOR ? 400 + u.fuelLevel * 250 : w.stock && u.owns(id) ? Math.round((w.price * AMMO_PRICE) / 10) * 10 : w.price;
+  }
   /** Motivo por el que no se puede comprar, o '' si se puede. */
   denyBuy(u: Unit, id: number): string {
     const w = WEAPONS[id];
     if (!w) return 'No existe';
     if (!this.canShop(u)) return 'Vuelve a tu fortaleza';
-    if (!w.pack && w.kind !== 'upgrade' && u.owns(id)) return 'Ya la tienes';
+    const own = u.owns(id);
+    if (own && w.stock && own.ammo >= w.mag && own.res! >= w.stock) return 'Munición llena';
+    if (own && w.pack && own.ammo + w.pack > w.pack * (w.kind === 'strike' ? 1 : 3)) return 'No puedes llevar más';
+    if (own && !w.pack && !w.stock) return 'Ya la tienes';
+    if (id === W.MOCHILA && u.pack > 0) return 'Ya la llevas';
+    if (id === W.PROPULSOR && u.pack <= 0) return 'Necesitas la mochila';
     if (id === W.PROPULSOR && u.fuelLevel >= 3) return 'Nivel máximo';
     if (id === W.CHALECO && u.armor >= 60) return 'Ya lo llevas';
     if (id === W.CASCO && u.helmet) return 'Ya lo llevas';
-    if (id === W.BOTIQUIN && !u.alive) return 'Estás muerto';
+    if ((id === W.BOTIQUIN || id === W.CASCO || id === W.CHALECO) && !u.alive) return 'Estás muerto';
     if (id === W.BOTIQUIN && u.hp >= MAX_HP && u.limbs === ALL_LIMBS) return 'Estás entero';
     if (id === W.MERCENARIO && this.units.filter((q) => q.merc && q.team === u.team).length >= MAX_MERCS) return 'Máximo alcanzado';
     if (id === W.TORRETAS && !this.modules.some((m) => m.team === u.team && m.type === 'torreta' && m.hp < m.max)) return 'Están intactas';
@@ -133,14 +144,14 @@ export class Sim {
     const w = WEAPONS[id]!;
     u.gold -= this.priceOf(u, id);
     if (id === W.BOTIQUIN) this.heal(u);
-    else if (id === W.CHALECO) u.armor = 60;
+    else if (id === W.MOCHILA) { u.pack = PACK_HP; u.fuel = u.maxFuel; if (u.body) u.body.pack = true; } else if (id === W.CHALECO) u.armor = 60;
     else if (id === W.CASCO) { u.helmet = true; if (u.body) u.body.helmet = true; } else if (id === W.PROPULSOR) u.fuelLevel++;
     else if (id === W.MERCENARIO) this.addUnit(MERC_NAMES[this.units.length % MERC_NAMES.length]!, u.team, true, 1, true);
     else if (id === W.TORRETAS) { for (const m of this.modules) if (m.team === u.team && m.type === 'torreta') { m.hp = m.max; this.emit('repair', m.x, m.y - 7); } } else {
       const it = u.owns(id);
-      if (it) it.ammo += w.pack;
+      if (it && w.stock) { it.ammo = w.mag; it.res = w.stock; it.rl = 0; } else if (it) it.ammo += w.pack;
       else {
-        u.inv.push({ id, ammo: w.pack || w.mag, rl: 0 });
+        u.inv.push(newItem(id));
         if (!w.pack || u.inv.length <= 3) this.select(u, u.inv.length - 1);
       }
     }
@@ -201,12 +212,12 @@ export class Sim {
     u.gold += (4 + (this.moduleAlive(u.team, 'boveda') ? 3 : 0)) / 60;
     if (!u.alive) { if (--u.respawn <= 0 && this.winner === null) this.place(u); return; }
     if (u.cd > 0) u.cd--; if (u.digCd > 0) u.digCd--; if (u.swing > 0) u.swing--;
-    if (u.immune > 0) u.immune--; if (u.protect > 0) u.protect--; if (u.dropT > 0) u.dropT--; if (u.buildCd > 0) u.buildCd--;
+    if (u.immune > 0) u.immune--; if (u.protect > 0) u.protect--; if (u.dropT > 0) u.dropT--; if (u.buildCd > 0) u.buildCd--; if (u.leapT > 0) u.leapT--;
     u.stagger = Math.max(0, u.stagger - 0.35);
     for (let i = 0; i < u.inv.length; i++) {
       const it = u.inv[i]!;
       if (it.rl <= 0 || (i !== u.cur && this.tick & 1)) continue;
-      if (--it.rl === 0) { it.ammo = WEAPONS[it.id]!.mag; if (i === u.cur) this.emit('reload', u.x, u.y, 0, u.id); }
+      if (--it.rl === 0) { fill(it); if (i === u.cur) this.emit('reload', u.x, u.y, 0, u.id); }
     }
     const self: Src = { owner: u.burnBy, team: 1 - u.team, w: W.LLAMAS, sever: 0.2 };
     if (u.burn > 0) { u.burn--; if (u.burn % 12 === 0) hurt(this, u, 2.5, 0, 0, LIMB.TORSO, self); }
@@ -220,7 +231,7 @@ export class Sim {
   private stepDowned(u: Unit, inp: Input): void {
     const b = u.body!;
     b.step(this.terrain, G);
-    u.x = clamp(b.x[2]!, 5, this.terrain.w - 5); u.y = b.y[2]! + 6;
+    u.x = clamp(b.x[2]!, 5, this.terrain.w - 5); u.y = b.y[2]! + 7;
     u.vx = b.x[2]! - b.ox[2]!; u.vy = b.y[2]! - b.oy[2]!;
     if (inp.b & BTN.RAGDOLL) u.downT = Math.max(u.downT, 12);
     if (--u.downT > 0 || (b.speed(2) > 1.6 && u.downT > -60)) return;
@@ -231,13 +242,13 @@ export class Sim {
       return;
     }
     // Sin sitio para levantarse: escarba hasta hacerse hueco.
-    if (this.tick % 20 === 0) this.terrain.blast(u.x, u.y - 8, 12, 45, 0, false, u.team);
+    if (this.tick % 20 === 0) this.terrain.blast(u.x, u.y - 9, 14, 45, 0, false, u.team);
   }
 
   private stepStanding(u: Unit, inp: Input): void {
     const b = inp.b;
     if (!this.boxFree(u.x, u.y, u.team)) this.unstick(u);
-    u.aim = atan2(u.ay - (u.y - 14), u.ax - u.x);
+    u.aim = atan2(u.ay - (u.y - EYE), u.ax - u.x);
     if (Math.abs(u.ax - u.x) > 1) u.facing = u.ax > u.x ? 1 : -1;
     const dir = (b & BTN.RIGHT ? 1 : 0) - (b & BTN.LEFT ? 1 : 0);
     const held = WEAPONS[u.inv[u.cur]!.id]!;
@@ -245,10 +256,11 @@ export class Sim {
     const acc = u.ground ? 0.32 : 0.16;
     if (dir) { if (u.vx * dir < top) u.vx = dir > 0 ? Math.min(top, u.vx + acc) : Math.max(-top, u.vx - acc); }
     if (!dir || Math.abs(u.vx) > top) u.vx *= u.ground ? 0.78 : 0.985;
+    if (this.climbing(u, b, dir)) { this.act(u, b); return; }
     // Salto y mochila cohete: mantener pulsado en el aire.
     const jump = !!(b & BTN.JUMP);
     u.jet = false;
-    if (jump && !u.jumpHeld && u.ground) { u.vy = -4.4 * (u.legs() < 2 ? 0.75 : 1); u.ground = false; this.emit('jump', u.x, u.y); } else if (jump && !u.ground && u.vy > -2.3 && u.fuel > 0) {
+    if (jump && !u.jumpHeld && u.ground) { u.vy = -4.7 * (u.legs() < 2 ? 0.75 : 1); u.ground = false; this.emit('jump', u.x, u.y); } else if (jump && !u.ground && u.vy > -2.3 && u.fuel > 0) {
       u.vy = Math.max(-2.5, u.vy - 0.52); u.fuel--; u.fuelWait = 25; u.jet = true;
     }
     u.jumpHeld = jump;
@@ -257,10 +269,15 @@ export class Sim {
     u.vy = Math.min(u.vy + G, 8);
     this.move(u);
     if (u.ground) u.phase += Math.abs(u.vx) * 0.17;
+    this.act(u, b);
+  }
+  /** Todo lo que se hace con las manos. */
+  private act(u: Unit, b: number): void {
+    const held = WEAPONS[u.inv[u.cur]!.id]!;
     if (b & BTN.RAGDOLL) { ragdoll(this, u, 40, u.vx * 0.3, -0.5); return; }
     // Acciones.
     const use = !!(b & BTN.USE);
-    if (use && !u.useHeld) { const i = nearSeat(this, u); if (i >= 0) { u.seat = i; u.seatT = 0; u.useHeld = true; u.fireHeld = true; this.emit('reload', u.x, u.y, 0, u.id); return; } }
+    if (use && !u.useHeld && !u.climb) { const i = nearSeat(this, u); if (i >= 0) { u.seat = i; u.seatT = 0; u.useHeld = true; u.fireHeld = true; this.emit('reload', u.x, u.y, 0, u.id); return; } }
     u.useHeld = use;
     if (b & BTN.DIG) dig(this, u);
     else if (b & BTN.FIRE && (held.auto || !u.fireHeld)) fire(this, u);
@@ -268,16 +285,43 @@ export class Sim {
     if (b & BTN.RELOAD) startReload(u);
     if (b & BTN.DETONATE) detonateC4(this, u);
     if (b & BTN.GRENADE && u.cd <= 0 && u.owns(W.GRANADA)) {
-      const w = WEAPONS[W.GRANADA]!, l = len(u.ax - u.x, u.ay - u.y + 14) + 0.01, src: Src = { owner: u.id, team: u.team, w: w.id, sever: w.sever };
-      spawnProj(this, P.GRENADE, u.x, u.y - 15, ((u.ax - u.x) / l) * w.speed + u.vx * 0.3, ((u.ay - u.y + 14) / l) * w.speed - 0.6, src, w.id);
-      this.emit('shot', u.x, u.y - 15, w.id, u.id, u.aim);
+      const w = WEAPONS[W.GRANADA]!, l = len(u.ax - u.x, u.ay - u.y + EYE) + 0.01, src: Src = { owner: u.id, team: u.team, w: w.id, sever: w.sever };
+      spawnProj(this, P.GRENADE, u.x, u.y - GUN, ((u.ax - u.x) / l) * w.speed + u.vx * 0.3, ((u.ay - u.y + EYE) / l) * w.speed - 0.6, src, w.id);
+      this.emit('shot', u.x, u.y - GUN, w.id, u.id, u.aim);
       u.cd = 30; consume(u, W.GRANADA);
     }
   }
 
+  /** ¿Toca una escalera de mano? Ya agarrado, también vale la trampilla que la cubre. */
+  private onLadder(u: Unit): boolean {
+    for (const dy of [1, 4, 8, 12]) for (const dx of [-3, 0, 3]) {
+      const m = this.terrain.get(u.x + dx, u.y - dy);
+      if (m === M.LADDER || (u.climb && m === M.PLATFORM)) return true;
+    }
+    return false;
+  }
+  /** Trepar: W sube, S baja, quieto se queda agarrado y una dirección más salto se suelta. */
+  private climbing(u: Unit, b: number, dir: number): boolean {
+    const jump = !!(b & BTN.JUMP), down = !!(b & BTN.DOWN), on = u.leapT === 0 && this.onLadder(u);
+    if (u.climb && !on) { u.climb = false; u.vy = jump ? -1.4 : 0; u.jumpHeld = jump; return false; }
+    if (!u.climb) {
+      if (!on || !((jump && !(dir && (u.ground || u.jumpHeld))) || (down && (!u.ground || this.terrain.get(u.x, u.y + 5) === M.LADDER)))) return false;
+      u.climb = true; u.jumpHeld = true;
+    }
+    u.jet = false;
+    if (dir && jump && !u.jumpHeld) { u.climb = false; u.leapT = 16; u.vy = -3.8; u.vx = dir * 1.9; u.jumpHeld = true; this.emit('jump', u.x, u.y); return false; }
+    u.jumpHeld = jump;
+    if (u.fuel < u.maxFuel) u.fuel = Math.min(u.maxFuel, u.fuel + 1.2);
+    if (down) u.dropT = 10;
+    u.vx = dir * 0.9; u.vy = jump ? -1.7 : down ? 1.9 : 0; u.phase += Math.abs(u.vy) * 0.13;
+    this.move(u);
+    if (u.ground && !jump) u.climb = false;
+    return true;
+  }
+
   private unstick(u: Unit): void {
     const t = this.terrain, x0 = Math.floor(u.x) - HALF_W, y1 = Math.floor(u.y);
-    for (let j = y1 - UNIT_H; j < y1; j++) for (let i = x0; i < x0 + HALF_W * 2; i++) if (LOOSE[t.get(i, j)]) t.set(i, j, M.AIR);
+    for (let j = y1 - UNIT_H; j < y1; j++) for (let i = x0; i < x0 + UNIT_W; i++) if (LOOSE[t.get(i, j)]) t.set(i, j, M.AIR);
     for (let k = 0; k <= 14; k++) for (const [dx, dy] of [[0, -k], [k, 0], [-k, 0], [0, k]] as const) {
       if (this.boxFree(u.x + dx, u.y + dy, u.team)) { u.x += dx; u.y += dy; return; }
     }
@@ -293,7 +337,7 @@ export class Sim {
       if (nx < 5 || nx > t.w - 5) { u.vx = 0; break; }
       if (Math.floor(nx) === Math.floor(u.x) || this.boxFree(nx, u.y, u.team)) { u.x = nx; continue; }
       let ok = false;
-      for (let s = 1; s <= 6; s++) if (this.boxFree(nx, u.y - s, u.team)) { u.x = nx; u.y -= s; ok = true; break; }
+      for (let s = 1; s <= 7; s++) if (this.boxFree(nx, u.y - s, u.team)) { u.x = nx; u.y -= s; ok = true; break; }
       if (!ok) { u.vx = 0; break; }
       u.vx *= 0.96;
     }
@@ -325,9 +369,11 @@ export class Sim {
   /** ¿Hay suelo en la fila `row` justo bajo los pies? */
   private floorAt(u: Unit, row: number): boolean {
     const t = this.terrain, x0 = Math.floor(u.x) - HALF_W;
-    for (let x = x0; x < x0 + HALF_W * 2; x++) {
+    for (let x = x0; x < x0 + UNIT_W; x++) {
       if (t.solidUnit(x, row, u.team)) return true;
-      if (u.dropT === 0 && t.get(x, row) === M.PLATFORM && t.get(x, row - 1) !== M.PLATFORM) return true;
+      if (u.dropT > 0) continue;
+      const m = t.get(x, row), over = t.get(x, row - 1);
+      if ((m === M.PLATFORM || m === M.LADDER) && over !== M.PLATFORM && over !== M.LADDER) return true; // el extremo de una escalera también se pisa
     }
     return false;
   }
@@ -339,9 +385,9 @@ export class Sim {
     while (y > 30 && !this.boxFree(x, y, u.team)) y -= 2;
     u.x = x; u.y = y; u.vx = 0; u.vy = 0; u.alive = true; u.body = null; u.helmet = false; u.armor = 0;
     this.heal(u);
-    u.fuel = u.maxFuel; u.stagger = 0; u.immune = 0; u.protect = 120; u.seat = -1; u.fly = 0; u.downT = 0; u.lastHitT = -9999;
-    for (const it of u.inv) { const w = WEAPONS[it.id]!; it.rl = 0; if (w.mag) it.ammo = w.mag; }
-    u.ax = x + (u.team ? -40 : 40); u.ay = y - 14;
+    u.stagger = 0; u.immune = 0; u.protect = 120; u.climb = false; if (u.pack > 0) u.pack = PACK_HP; u.seat = -1; u.fly = 0; u.downT = 0; u.lastHitT = -9999; u.fuel = u.maxFuel;
+    for (const it of u.inv) { const w = WEAPONS[it.id]!; it.rl = 0; if (w.mag) fill(it); }
+    u.ax = x + (u.team ? -40 : 40); u.ay = y - EYE;
   }
 
   private stepBodies(): void {
@@ -388,11 +434,11 @@ export class Sim {
     let best: Unit | null = null, bd = big ? 270 : 220;
     for (const u of this.units) {
       if (!u.alive || u.team === m.team || u.protect > 0) continue;
-      const d = len(u.x - mx, u.y - 11 - my);
-      if (d < bd && sees(this, mx, my, u.x, u.y - 11, m.team)) { bd = d; best = u; }
+      const d = len(u.x - mx, u.y - MID - my);
+      if (d < bd && sees(this, mx, my, u.x, u.y - MID, m.team)) { bd = d; best = u; }
     }
     if (!best) return;
-    const lead = bd / 11, a = atan2(best.y - 11 + (best.body ? 5 : best.vy * lead * 0.6) - my, best.x + best.vx * lead - mx);
+    const lead = bd / 11, a = atan2(best.y - MID + (best.body ? 5 : best.vy * lead * 0.6) - my, best.x + best.vx * lead - mx);
     m.aim = a;
     if (m.cd > 0) return;
     m.cd = big ? (this.tick % 180 < 90 ? 9 : 30) : 14;
@@ -422,7 +468,7 @@ export class Sim {
       if (!u) continue;
       c.ttl = 0;
       const loot = [W.COHETES, W.GRANADERO, W.FUSIL, W.TALADRO, W.PERFORADOR, W.TESLA, W.SIERRAS, W.ENJAMBRE, W.LASER].filter((w) => !u.owns(w));
-      if (loot.length && this.rng.chance(0.45)) { const w = this.rng.pick(loot); u.inv.push({ id: w, ammo: WEAPONS[w]!.mag, rl: 0 }); this.emit('loot', c.x, c.y, w, u.id); } else this.reward(u.id, 350, c.x, c.y - 16);
+      if (loot.length && this.rng.chance(0.45)) { const w = this.rng.pick(loot); u.inv.push(newItem(w)); this.emit('loot', c.x, c.y, w, u.id); } else this.reward(u.id, 350, c.x, c.y - 16);
       this.emit('buy', c.x, c.y, 0, u.id);
     }
     this.crates = this.crates.filter((c) => c.ttl > 0);
@@ -446,7 +492,7 @@ export class Sim {
     const f = new Float64Array(1), q = new Uint32Array(f.buffer);
     const add = (v: number): void => { f[0] = v; h = Math.imul(h ^ q[0]!, 16777619); h = Math.imul(h ^ q[1]!, 16777619); };
     add(this.tick); add(this.rng.s); add(this.projs.length); add(this.chunks.length); add(this.bodies.length);
-    for (const u of this.units) { add(u.x); add(u.y); add(u.hp); add(u.gold); }
+    for (const u of this.units) { add(u.x); add(u.y); add(u.hp); add(u.gold); add(u.pack); add(u.fuel); add(u.leapT); add(u.climb ? 1 : 0); for (const it of u.inv) { add(it.id); add(it.ammo); add(it.res ?? 0); } }
     for (const m of this.modules) { add(m.hp); add(m.x); add(m.y); }
     const { mat } = this.terrain;
     for (let i = 0; i < mat.length; i += 3) h = Math.imul(h ^ mat[i]!, 16777619);

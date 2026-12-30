@@ -34,7 +34,7 @@ it('dos clientes reciben los mismos turnos y simulan lo mismo, incluso si uno se
   expect(b.log.some((m) => m.t === 'start')).toBe(false); // solo empieza el anfitrión
   a.send({ t: 'start' });
   expect((await a.until('start')).slot).toBe(0); expect((await b.until('start')).slot).toBe(1);
-  a.send({ t: 'in', b: BTN.RIGHT, x: 600, y: 300, c: [CMD_BUY + W.FUSIL, encodeBuild(B.TRAMPOLIN, false, 230, 436)] }); b.send({ t: 'in', b: BTN.LEFT | BTN.FIRE, x: 200, y: 300 });
+  a.send({ t: 'in', b: BTN.RIGHT, x: 600, y: 300, c: [CMD_BUY + W.FUSIL, encodeBuild(B.TRAMPOLIN, false, 200, 436)] }); b.send({ t: 'in', b: BTN.LEFT | BTN.FIRE, x: 200, y: 300 });
   await new Promise((r) => setTimeout(r, 900));
   b.leave(); const n = b.log.filter((m) => m.t === 'f').length;
   expect(n).toBeGreaterThan(20);

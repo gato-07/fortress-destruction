@@ -8,14 +8,14 @@ export const SEVERABLE = [LIMB.HEAD, LIMB.ARM_L, LIMB.ARM_R, LIMB.LEG_L, LIMB.LE
 export const NP = 11;
 /** [a, b, longitud, extremidad] */
 export const STICKS: readonly (readonly [number, number, number, number])[] = [
-  [0, 1, 4, LIMB.HEAD], [1, 2, 7, LIMB.TORSO],
-  [1, 3, 4, LIMB.ARM_L], [3, 4, 4, LIMB.ARM_L], [1, 5, 4, LIMB.ARM_R], [5, 6, 4, LIMB.ARM_R],
-  [2, 7, 5, LIMB.LEG_L], [7, 8, 5, LIMB.LEG_L], [2, 9, 5, LIMB.LEG_R], [9, 10, 5, LIMB.LEG_R],
+  [0, 1, 4.6, LIMB.HEAD], [1, 2, 8, LIMB.TORSO],
+  [1, 3, 4.6, LIMB.ARM_L], [3, 4, 4.6, LIMB.ARM_L], [1, 5, 4.6, LIMB.ARM_R], [5, 6, 4.6, LIMB.ARM_R],
+  [2, 7, 5.75, LIMB.LEG_L], [7, 8, 5.75, LIMB.LEG_L], [2, 9, 5.75, LIMB.LEG_R], [9, 10, 5.75, LIMB.LEG_R],
 ];
 /** Distancias mínimas que evitan que el muñeco se pliegue del todo: [a, b, mínimo, máscara]. */
 const LIMITS: readonly (readonly [number, number, number, number])[] = [
-  [0, 2, 9.5, LIMB.HEAD | LIMB.TORSO], [2, 8, 5, LIMB.LEG_L], [2, 10, 5, LIMB.LEG_R],
-  [1, 7, 6, LIMB.TORSO | LIMB.LEG_L], [1, 9, 6, LIMB.TORSO | LIMB.LEG_R], [1, 4, 3, LIMB.ARM_L], [1, 6, 3, LIMB.ARM_R],
+  [0, 2, 11, LIMB.HEAD | LIMB.TORSO], [2, 8, 5.75, LIMB.LEG_L], [2, 10, 5.75, LIMB.LEG_R],
+  [1, 7, 6.9, LIMB.TORSO | LIMB.LEG_L], [1, 9, 6.9, LIMB.TORSO | LIMB.LEG_R], [1, 4, 3.4, LIMB.ARM_L], [1, 6, 3.4, LIMB.ARM_R],
 ];
 /** Puntos que usa cada extremidad (el primero es el de unión con el torso). */
 export const LIMB_PTS: Record<number, readonly number[]> = {
@@ -36,6 +36,8 @@ export class Body {
   /** Ticks que sigue sangrando por los muñones. */
   bleed = 0;
   helmet = false;
+  /** Lleva la mochila cohete puesta. */
+  pack = false;
   facing = 1;
   constructor(id: number, team: number, unit: number, mask: number, ttl: number) {
     this.id = id; this.team = team; this.unit = unit; this.mask = mask; this.ttl = ttl;
@@ -111,7 +113,7 @@ export class Body {
     const b = new Body(id, this.team, this.unit, limb, 900);
     b.x.set(this.x); b.y.set(this.y); b.ox.set(this.ox); b.oy.set(this.oy);
     b.facing = this.facing; b.helmet = this.helmet && limb === LIMB.HEAD;
-    this.mask &= ~limb; b.bleed = 90; this.bleed = 150;
+    this.mask &= ~limb; b.bleed = 200; this.bleed = 320;
     return b;
   }
 }

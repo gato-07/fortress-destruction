@@ -5,8 +5,8 @@ import { FORT_W } from './fortress.ts';
 import { FORT, M } from './materials.ts';
 import { atan2, clamp, cos, len, sign, sin } from './math.ts';
 import type { Module, Sim } from './sim.ts';
-import { BTN, CMD_BUY, CMD_SELECT, HALF_W, MAX_HP, UNIT_H, type Input, type Unit } from './unit.ts';
-import { P, W, WEAPONS } from './weapons.ts';
+import { BTN, CMD_BUY, CMD_SELECT, EYE, HALF_W, MAX_HP, MID, UNIT_H, type Input, type Unit } from './unit.ts';
+import { loaded, P, W, WEAPONS } from './weapons.ts';
 
 type Role = 'asalto' | 'zapador' | 'artillero' | 'defensa';
 export interface BotBrain {
@@ -14,11 +14,13 @@ export interface BotBrain {
   err: number; shopT: number; wish: number; burst: number; hop: number; tunnel: number; /** Esta vida va por la superficie aunque sea zapador. */ walk: boolean; lx: number; ly: number; buildT: number; /** Hasta cuándo ignora las máquinas. */ seatOff: number;
 }
 export const DIFFICULTY = ['Recluta', 'Soldado', 'Veterano'] as const;
+/** Tres tramos de escalera de mano. */
+const LADDER_FIX = 45;
 const ROLES: Role[] = ['asalto', 'zapador', 'artillero', 'defensa'];
 const LIST: Record<Role, number[]> = {
-  asalto: [W.FUSIL, W.COHETES, W.ESCOPETA, W.SUBFUSIL, W.CHALECO, W.CASCO, W.PROPULSOR, W.TESLA, W.MINIGUN, W.GRANADA, W.LLAMAS, W.LASER, W.ENJAMBRE, W.SONICO, W.MOLOTOV, W.C4],
-  zapador: [W.TALADRO, W.ESCOPETA, W.C4, W.MAZO, W.SIERRAS, W.MOTOSIERRA, W.RECORTADA, W.PERFORADOR, W.CASCO, W.CHALECO, W.GRANADA, W.AGUJERO],
-  artillero: [W.MORTERO, W.COHETES, W.GRANADERO, W.PERFORADOR, W.FRANCO, W.AEREO, W.BALLESTA, W.NAPALM, W.GUIADO, W.RAIL, W.ORBITAL, W.NUCLEAR, W.CASCO],
+  asalto: [W.FUSIL, W.COHETES, W.ESCOPETA, W.SUBFUSIL, W.CHALECO, W.CASCO, W.MOCHILA, W.PROPULSOR, W.TESLA, W.MINIGUN, W.GRANADA, W.LLAMAS, W.LASER, W.ENJAMBRE, W.SONICO, W.MOLOTOV, W.C4],
+  zapador: [W.TALADRO, W.ESCOPETA, W.C4, W.MAZO, W.SIERRAS, W.MOTOSIERRA, W.RECORTADA, W.PERFORADOR, W.CASCO, W.CHALECO, W.GRANADA, W.MOCHILA, W.AGUJERO],
+  artillero: [W.MORTERO, W.COHETES, W.GRANADERO, W.PERFORADOR, W.FRANCO, W.AEREO, W.BALLESTA, W.MOCHILA, W.NAPALM, W.GUIADO, W.RAIL, W.ORBITAL, W.NUCLEAR, W.CASCO],
   defensa: [W.SUBFUSIL, W.REVOLVER, W.FUSIL, W.RACIMO, W.MINA, W.CHALECO, W.TORRETAS, W.MERCENARIO, W.FRANCO, W.MINIGUN, W.GRANADERO],
 };
 
@@ -46,7 +48,7 @@ function shop(s: Sim, u: Unit, b: BotBrain, out: number[]): void {
   if (u.alive && (u.hp < 45 || u.limbs !== ALL_LIMBS) && !s.denyBuy(u, W.BOTIQUIN)) { out.push(CMD_BUY + W.BOTIQUIN); return; }
   if (b.wish < 0) {
     // Mira la lista de su rol y ahorra para la siguiente pieza; a veces improvisa.
-    const l = LIST[b.role].filter((id) => { const w = WEAPONS[id]!; const d = s.denyBuy(u, id); return (d === '' || d === 'Falta oro') && !(w.pack && u.owns(id)); });
+    const l = LIST[b.role].filter((id) => { const w = WEAPONS[id]!; const d = s.denyBuy(u, id); const o = u.owns(id); return (d === '' || d === 'Falta oro') && !(o && (w.pack || o.ammo + (o.res ?? 0) > (w.mag + w.stock) * 0.35)); });
     if (!l.length) return;
     b.wish = s.rng.chance(0.65) ? l[0]! : s.rng.pick(l);
   }
@@ -66,7 +68,7 @@ function gunFor(u: Unit, d: number): number {
   const order = d < 26 ? [W.MOTOSIERRA, W.MAZO, W.RECORTADA, W.ESCOPETA, W.LLAMAS, W.TESLA, W.LASER, W.SUBFUSIL, W.MINIGUN, W.FUSIL, W.REVOLVER, W.PISTOLA]
     : d < 110 ? [W.TESLA, W.ESCOPETA, W.LASER, W.MINIGUN, W.FUSIL, W.SIERRAS, W.LLAMAS, W.SUBFUSIL, W.COHETES, W.ENJAMBRE, W.BALLESTA, W.REVOLVER, W.FRANCO, W.PISTOLA]
       : [W.FRANCO, W.FUSIL, W.LASER, W.MINIGUN, W.COHETES, W.ENJAMBRE, W.REVOLVER, W.SUBFUSIL, W.PISTOLA];
-  for (const id of order) { if (id === W.LLAMAS && d > 70) continue; const i = u.inv.findIndex((q) => q.id === id); if (i >= 0) return i; }
+  for (const id of order) { if (id === W.LLAMAS && d > 70) continue; const i = u.inv.findIndex((q) => q.id === id && loaded(q)); if (i >= 0) return i; }
   return 1;
 }
 
@@ -86,10 +88,10 @@ function engineer(s: Sim, u: Unit, b: BotBrain, role: Role, out: number[]): void
 /** Maneja la máquina en la que está sentado. */
 function operate(s: Sim, u: Unit, b: BotBrain, out: Input): Input {
   const m = s.modules[u.seat]!, goal = s.modules[b.goal] ?? s.core(1 - u.team), leave = (): Input => { b.seatOff = s.tick + 900; out.b = u.useHeld ? 0 : BTN.USE; return out; };
-  const foe = s.units.find((e) => e.alive && e.team !== u.team && len(e.x - m.x, e.y - m.y) < (m.type === 'ametralladora' ? 330 : 70) && sees(s, m.x, m.y - 14, e.x, e.y - 11, u.team));
+  const foe = s.units.find((e) => e.alive && e.team !== u.team && len(e.x - m.x, e.y - m.y) < (m.type === 'ametralladora' ? 330 : 70) && sees(s, m.x, m.y - 14, e.x, e.y - MID, u.team));
   if (m.type === 'ametralladora') {
     if (!foe && u.seatT > 420) return leave();
-    if (foe) { const a = atan2(foe.y - 11 - (m.y - 12), foe.x - m.x) + b.err; out.x = m.x + cos(a) * 90; out.y = m.y - 12 + sin(a) * 90; if (m.heat < 190) out.b = BTN.FIRE; }
+    if (foe) { const a = atan2(foe.y - MID - (m.y - 12), foe.x - m.x) + b.err; out.x = m.x + cos(a) * 90; out.y = m.y - 12 + sin(a) * 90; if (m.heat < 190) out.b = BTN.FIRE; }
     return out;
   }
   if (foe && m.type === 'mortero_fijo') return leave();
@@ -106,12 +108,19 @@ function operate(s: Sim, u: Unit, b: BotBrain, out: Input): Input {
 }
 
 export function think(s: Sim, u: Unit): Input {
+  const out = decide(s, u);
+  // Las armas que no son automáticas disparan al pulsar: hay que soltar entre tiros.
+  if (u.seat < 0 && u.fireHeld && !WEAPONS[u.inv[u.cur]!.id]!.auto) out.b &= ~BTN.FIRE;
+  return out;
+}
+
+function decide(s: Sim, u: Unit): Input {
   const b = u.brain!, out: Input = { b: 0, x: u.ax, y: u.ay, c: [] }, cmd = out.c!;
   const role: Role = b.role === 'zapador' && b.walk ? 'asalto' : b.role;
   shop(s, u, b, cmd);
   if (!u.alive) { if (u.respawn === 2) b.walk = s.rng.chance(0.5); b.goal = -1; b.best = 1e9; b.bestT = s.tick; return out; }
   if (u.fly) return out;
-  const t = s.terrain, chest = u.y - 14, fwd = u.team === 0 ? 1 : -1, enemyWall = s.gates[1 - u.team]!;
+  const t = s.terrain, chest = u.y - EYE, fwd = u.team === 0 ? 1 : -1, enemyWall = s.gates[1 - u.team]!;
   const want = (i: number): boolean => { if (u.cur !== i) { cmd.push(CMD_SELECT + i); return false; } return true; };
 
   // ── Percepción (repartida entre ticks) ──
@@ -120,7 +129,7 @@ export function think(s: Sim, u: Unit): Input {
     for (const e of s.units) {
       if (!e.alive || e.team === u.team || e.protect > 0) continue;
       const d = len(e.x - u.x, e.y - u.y);
-      if (d < bd && sees(s, u.x, chest, e.x, e.y - 11, u.team)) { bd = d; b.enemy = e.id; }
+      if (d < bd && sees(s, u.x, chest, e.x, e.y - MID, u.team)) { bd = d; b.enemy = e.id; }
     }
     b.err = s.rng.range(-1, 1) * [0.17, 0.085, 0.035][u.skill]!;
   }
@@ -140,7 +149,7 @@ export function think(s: Sim, u: Unit): Input {
   const toWall = (enemyWall - u.x) * fwd; // positivo: aún no llega a la muralla
   if (role === 'defensa' && s.tick < 60 * 60 * 6) {
     gx = s.gates[u.team]! + fwd * (20 + 70 * sin(s.tick * 0.004 + u.id)); gy = t.ground - 10;
-  } else if (inside && !(u.y > t.ground + 12)) { gx = s.gates[u.team]! + fwd * 40; gy = t.ground - 10; } else if (role === 'zapador' && toWall > 40) {
+  } else if (inside) { gx = s.gates[u.team]! + fwd * 40; gy = t.ground - 10; } else if (role === 'zapador' && toWall > 40) {
     // Túnel: baja en diagonal y avanza bajo tierra hasta el sótano rival.
     gx = u.x + fwd * 60; gy = t.ground + b.tunnel; // siempre la misma cota: reaprovecha su túnel
     if (gy - u.y > 30) gy = u.y + 45;
@@ -148,7 +157,7 @@ export function think(s: Sim, u: Unit): Input {
 
   const enemy = b.enemy >= 0 ? s.units[b.enemy]! : null;
   const seen = enemy && enemy.alive ? enemy : null;
-  const dx = gx - u.x, dy = gy - (u.y - 10);
+  const dx = gx - u.x, dy = gy - (u.y - MID);
   let dir = Math.abs(dx) > 7 ? sign(dx) : 0;
 
   // ── Combate ──
@@ -168,10 +177,30 @@ export function think(s: Sim, u: Unit): Input {
     if (role !== 'zapador' && d < 150 && toWall > 60) dir = d < 60 ? -sign(seen.x - u.x) : Math.floor(s.tick / 50 + u.id) % 3 === 0 ? -dir : dir;
   } else if (!inside || u.y > t.ground + 12) acting = siege(s, u, b, goal, out, want);
 
+  // ── Escaleras: para cambiar de piso busca la más cercana que lleve en la dirección buena ──
+  let grip = 0, lost = false;
+  const under = inside && u.y > t.ground + 12 && dy < (u.climb ? -2 : -30); // en el sótano propio y con el objetivo arriba
+  if ((!seen && (role !== 'zapador' || under)) || u.climb) {
+    const up = dy < (u.climb ? -2 : -30), down = dy > (u.climb ? 2 : 30); // ya agarrado, llega hasta el final
+    let bd = under ? 520 : 230, to: (typeof s.ladders)[number] | null = null;
+    const live = (l: { x: number; y0: number; y1: number }): boolean => t.get(l.x, (l.y0 + l.y1) >> 1) === M.LADDER;
+    if (up || down) for (const l of s.ladders) {
+      const d = Math.abs(l.x - u.x), at = u.climb ? d < 9 && u.y > l.y0 - 2 && u.y < l.y1 + 6 : up ? u.y > l.y0 + 24 && u.y < l.y1 + 24 : Math.abs(l.y0 - u.y) < 9;
+      if (at && d < bd && (under || Math.abs(dx) < 420) && (live(l) || (under && u.gold >= LADDER_FIX))) { bd = d; to = l; grip = up ? -1 : 1; }
+    }
+    lost = under && !u.climb && (!to || b.stuck > 150);
+    if (to && lost) grip = 0;
+    else if (to) {
+      if (bd > 3) { dir = sign(to.x - u.x); if (u.climb) dir = 0; else grip = 0; } else dir = 0;
+      // Escalera rota: la rehace pagando lo que le costaría a un jugador.
+      if (bd <= 3 && !live(to)) { u.gold -= LADDER_FIX; for (let y = to.y0; y < to.y1; y++) for (let x = to.x - 4; x < to.x + 4; x++) if (t.blue[y * t.w + x] === M.LADDER) t.set(x, y, M.LADDER); }
+    }
+  }
+
   // ── Movimiento ──
   const face = dir || fwd, ax = Math.floor(u.x + face * (HALF_W + 3));
   let wall = 0, own = false;
-  for (let y = Math.floor(u.y) - 1; y > u.y - 60; y--) if (t.solidUnit(ax, y, u.team)) { wall = Math.floor(u.y) - y; if (FORT[t.get(ax, y)] && inside) own = true; }
+  for (let y = Math.floor(u.y) - 1; y > u.y - 60; y--) if (t.solidUnit(ax, y, u.team)) { wall = Math.floor(u.y) - y; if (FORT[t.get(ax, y)] && inside && t.blue[y * t.w + ax] === t.get(ax, y)) own = true; }
   let first = 0;
   for (let y = Math.floor(u.y) - 7; y > u.y - UNIT_H; y--) if (t.solidUnit(ax, y, u.team)) { first = 1; break; }
   const moved = len(u.x - b.lx, u.y - b.ly);
@@ -180,7 +209,7 @@ export function think(s: Sim, u: Unit): Input {
   const tunnelling = role === 'zapador' && !inside && toWall > -FORT_W;
   if (tunnelling && dy > 6 && !seen) b.digUntil = s.tick + 10;
   // Fuera de los túneles, los demás roles vuelven a la superficie.
-  const climb = role !== 'zapador' && !inside && toWall > 0 && u.y > t.ground + 14;
+  const climb = lost || (role !== 'zapador' && !inside && toWall > 0 && u.y > t.ground + 14);
   if (climb) { b.hop = 8; if (!dir) dir = fwd; }
   if (dir && first && !tunnelling && wall < 58 && b.stuck < 100) b.hop = 14;
   if (above || (b.stuck > 40 && b.stuck % 120 < 45)) b.hop = 8;
@@ -188,6 +217,7 @@ export function think(s: Sim, u: Unit): Input {
   if (b.hop > 0) { b.hop--; if (!u.ground || !u.jumpHeld) out.b |= BTN.JUMP; }
   if (dir > 0) out.b |= BTN.RIGHT; else if (dir < 0) out.b |= BTN.LEFT;
   if (below) out.b |= BTN.DOWN;
+  if (grip) { out.b &= ~(BTN.JUMP | BTN.DOWN); if (grip > 0) out.b |= BTN.DOWN; else if (u.climb || !u.ground || !u.jumpHeld) out.b |= BTN.JUMP; if (b.stuck < 90) return out; if (u.climb && grip < 0) { out.x = u.x + 14 * sin(s.tick * 0.12); out.y = chest - 40; out.b |= BTN.DIG; out.b &= ~BTN.FIRE; return out; } } // un tapón encima: lo pica
   // Cavar: túnel del zapador, muro en medio, u objetivo por debajo.
   const roof = climb && (t.solidUnit(u.x, u.y - UNIT_H - 4, u.team) || !!first);
   const far = roof || b.stuck > 45 || (first && !inside) || (below && u.ground);
@@ -196,7 +226,7 @@ export function think(s: Sim, u: Unit): Input {
     const a = climb ? atan2(-0.8 + sweep * 0.8, dir || fwd) : below ? 1.5708 + sweep : atan2(down * 0.9 + sweep * 0.7, face);
     // Si el hueco ya está abierto (su propio túnel, por ejemplo), basta con andar.
     let solid = b.stuck > 45;
-    for (let k = 6; k <= 20 && !solid; k += 2) for (const o of [-8, 0, 7]) if (t.solidUnit(u.x + cos(a) * k - sin(a) * o, u.y - 10 + sin(a) * k + cos(a) * o, u.team)) solid = true;
+    for (let k = 6; k <= 20 && !solid; k += 2) for (const o of [-9, 0, 8]) if (t.solidUnit(u.x + cos(a) * k - sin(a) * o, u.y - MID + sin(a) * k + cos(a) * o, u.team)) solid = true;
     // Un artillero parado con el arma cargada prefiere disparar.
     if (solid && !(acting && out.b & BTN.FIRE)) { out.x = u.x + cos(a) * 40; out.y = chest + sin(a) * 40; out.b |= BTN.DIG; out.b &= ~BTN.FIRE; }
   }
@@ -207,9 +237,9 @@ export function think(s: Sim, u: Unit): Input {
 
 /** Ataque a la fortaleza cuando no hay enemigos a la vista. */
 function siege(s: Sim, u: Unit, b: BotBrain, goal: Module, out: Input, want: (i: number) => boolean): boolean {
-  const t = s.terrain, chest = u.y - 14, enemyWall = s.gates[1 - u.team]!, near = Math.abs(enemyWall - u.x);
+  const t = s.terrain, chest = u.y - EYE, enemyWall = s.gates[1 - u.team]!, near = Math.abs(enemyWall - u.x);
   const past = u.team === 0 ? u.x > enemyWall - 10 : u.x < enemyWall + 10;
-  const idx = (id: number): number => u.inv.findIndex((q) => q.id === id);
+  const idx = (id: number): number => u.inv.findIndex((q) => q.id === id && loaded(q));
   const aimAt = (a: number): void => { out.x = u.x + cos(a + b.err * 0.4) * 80; out.y = chest + sin(a + b.err * 0.4) * 80; };
   // Bombardeos desde cualquier sitio.
   for (const id of [W.NUCLEAR, W.ORBITAL, W.AEREO, W.NAPALM]) { const i = idx(id); if (i >= 0) { out.x = goal.x; out.y = goal.y; if (want(i)) out.b |= BTN.FIRE; return true; } }

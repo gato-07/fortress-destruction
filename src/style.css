@@ -78,7 +78,7 @@ kbd { font: inherit; color: var(--gold); white-space: nowrap; }
 .me { left: 14px; bottom: 14px; display: flex; gap: 12px; align-items: flex-end; text-shadow: 2px 2px 0 var(--ink); }
 .me canvas { width: 54px; height: 78px; image-rendering: pixelated; background: #17131fb0; padding: 5px; }
 .bars { display: grid; gap: 4px; width: 190px; }
-.bar { height: 15px; background: var(--ink); border: 3px solid var(--ink); } .bar i { display: block; height: 100%; }
+.bar { height: 15px; background: var(--ink); border: 3px solid var(--ink); } .bar i { display: block; height: 100%; } .jet { display: grid; gap: 4px; } .jet[hidden] { display: none; } .bar.thin { height: 10px; } .slot.dry { opacity: .55; } .slot.dry b { color: #ff7a5c; }
 .big { font-size: 40px; line-height: 1; }
 .slots { bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; max-width: 50vw; flex-wrap: wrap; justify-content: center; }
 .slot { width: 58px; height: 50px; background: #17131fc4; border: 3px solid var(--ink); display: grid; place-items: center; position: relative; }

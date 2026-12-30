@@ -4,8 +4,8 @@ import { BG, M } from '../sim/materials.ts';
 import { BUILDS, encodeBuild } from '../sim/build.ts';
 import { MODULE_NAME, SUDDEN_DEATH, type Sim } from '../sim/sim.ts';
 import { Terrain } from '../sim/terrain.ts';
-import { CMD_BUY, type Unit } from '../sim/unit.ts';
-import { WEAPONS, type Cat } from '../sim/weapons.ts';
+import { CMD_BUY, PACK_HP, type Unit } from '../sim/unit.ts';
+import { AMMO_PRICE, WEAPONS, type Cat } from '../sim/weapons.ts';
 import { BEDROCK_Y, BIOMES, GROUND, WORLD_H, WORLD_W } from '../sim/world.ts';
 import type { LobbyPlayer, RoomConfig } from '../protocol.ts';
 import { TerrainPainter } from './paint.ts';
@@ -75,7 +75,7 @@ export function lobbyTeams(players: LobbyPlayer[], you: number, host: number, mo
 }
 
 export function help(): HTMLElement {
-  const k: [string, string][] = [['A D', 'Moverse'], ['W o Espacio', 'Saltar. Mantén para la mochila cohete'], ['S', 'Bajar por plataformas'], ['Ratón', 'Apuntar'], ['Clic izquierdo', 'Disparar'], ['Clic derecho o Mayús', 'Cavar'],
+  const k: [string, string][] = [['A D', 'Moverse'], ['W o Espacio', 'Saltar y trepar escaleras. Con mochila, mantén para volar'], ['S', 'Bajar por escaleras y trampillas'], ['Ratón', 'Apuntar'], ['Clic izquierdo', 'Disparar'], ['Clic derecho o Mayús', 'Cavar'],
     ['1 a 9, rueda', 'Cambiar de arma'], ['R', 'Recargar'], ['G', 'Lanzar granada'], ['E', 'Detonar C4'], ['X', 'Dejarse caer (ragdoll)'], ['B', 'Tienda'], ['C', 'Construir (T gira la pieza)'], ['F', 'Usar una máquina o salir de ella'], ['Z', 'Alejar la cámara'], ['Tab', 'Marcador'], ['Esc', 'Pausa']];
   return h('div', { style: 'display:grid;gap:16px' },
     h('p', {}, 'Destruye el núcleo de la fortaleza rival antes de que destruyan el tuyo.'),
@@ -86,6 +86,8 @@ export function help(): HTMLElement {
       h('li', {}, 'Con C construyes muros, puentes y máquinas en cualquier sitio, siempre que tengan apoyo. Se rompen y se derrumban como todo lo demás.'),
       h('li', {}, 'Cañón y mortero: aleja el cursor para tirar con más fuerza. En vuelo, A y D corrigen el rumbo y el salto lo corta.'),
       h('li', {}, 'Lo que se queda sin apoyo se derrumba y aplasta lo que haya debajo. Ataca columnas y cimientos.'),
+      h('li', {}, 'La mochila cohete cuesta 2000 de oro. Se conserva al morir, pero los tiros por la espalda y las explosiones pueden reventarla.'),
+      h('li', {}, 'Las armas especiales tienen munición limitada: no se pierden, y en la tienda se rellenan por el 30 % de su precio.'),
       h('li', {}, 'Perder un brazo empeora la puntería y perder una pierna te frena. El botiquín devuelve ambas.'),
       h('li', {}, 'Compras dentro de tu fortaleza o mientras esperas a reaparecer.'),
       h('li', {}, 'La bóveda da más oro y el cuartel acorta la reaparición. A los 8 minutos caen los escudos y llueven meteoritos.')));
@@ -97,7 +99,7 @@ const CATS: [Cat, string][] = [['arma', 'Armas'], ['explosivo', 'Explosivos'], [
 export class Hud {
   readonly el: HTMLElement; private readonly shop: HTMLElement; private readonly goods: HTMLElement; private readonly desc: HTMLElement; private readonly shopGold: HTMLElement; private readonly tabs: HTMLElement;
   private readonly cores: { bar: HTMLElement; txt: HTMLElement }[] = []; private readonly time: HTMLElement; private readonly map: HTMLCanvasElement; private readonly terr: HTMLCanvasElement;
-  private readonly port: HTMLCanvasElement; private readonly hp: HTMLElement; private readonly hpTxt: HTMLElement; private readonly fuel: HTMLElement; private readonly armor: HTMLElement;
+  private readonly port: HTMLCanvasElement; private readonly hp: HTMLElement; private readonly hpTxt: HTMLElement; private readonly fuel: HTMLElement; private readonly fuelBar: HTMLElement; private readonly pack: HTMLElement; private readonly armor: HTMLElement;
   private readonly slots: HTMLElement; private readonly gold: HTMLElement; private readonly goldHint: HTMLElement; private readonly feed: HTMLElement; private readonly msg: HTMLElement; private readonly board: HTMLElement; private readonly hint: HTMLElement;
   private cat: Cat = 'arma'; private slotKey = ''; private shopKey = ''; private mapRev = -1; private msgT = 0; private alertT = -9999; private frame = 0;
   private readonly yard: HTMLElement; private yardKey = '';
@@ -110,14 +112,14 @@ export class Hud {
     const core = (t: number): HTMLElement => { const bar = h('i'), txt = h('span'); this.cores.push({ bar, txt }); return h('div', { class: `core t${t}` }, bar, txt); };
     const c0 = core(0), c1 = core(1);
     this.time = h('div', { class: 'time' }); this.map = h('canvas', { class: 'map', width: WORLD_W / 4, height: 172, 'aria-label': 'Minimapa' }); this.terr = h('canvas', { width: WORLD_W / 4, height: WORLD_H / 4 });
-    this.port = h('canvas', { width: 18, height: 26 }); this.hp = h('i'); this.fuel = h('i', { style: 'background:#4cc3e6' }); this.armor = h('i', { style: 'background:#62a354' }); this.hpTxt = h('div', { class: 'big' });
+    this.port = h('canvas', { width: 18, height: 26 }); this.hp = h('i'); this.fuel = h('i', { style: 'background:#4cc3e6' }); this.pack = h('i', { style: 'background:#cfd6e4' }); this.fuelBar = h('div', { class: 'jet', hidden: true }, h('div', { class: 'bar', title: 'Combustible' }, this.fuel), h('div', { class: 'bar thin', title: 'Estado de la mochila' }, this.pack)); this.armor = h('i', { style: 'background:#62a354' }); this.hpTxt = h('div', { class: 'big' });
     this.yard = h('div', { class: 'panel yard', hidden: true });
     this.slots = h('div', { class: 'slots' }); this.gold = h('div', { class: 'big' }); this.goldHint = h('div'); this.feed = h('div', { class: 'feed' }); this.msg = h('div', { class: 'msg', role: 'status' }); this.board = h('div', { class: 'panel board', hidden: true }); this.hint = h('div', { class: 'hint' });
     this.goods = h('div', { class: 'goods' }); this.desc = h('p', { class: 'desc soft' }); this.shopGold = h('span', { class: 'big', style: 'color:var(--gold)' }); this.tabs = h('div');
     this.shop = h('div', { class: 'panel shop', hidden: true }, h('header', {}, h('h2', {}, 'Tienda'), this.shopGold, h('button', { class: 'btn', onclick: () => this.toggleShop(false) }, 'Cerrar (B)')), this.tabs, this.goods, this.desc);
     this.el = h('div', { style: 'display:contents' }, h('div', { class: 'hud' },
       h('div', { class: 'top' }, c0, this.time, c1, this.map), this.hint, this.feed, this.msg,
-      h('div', { class: 'me' }, this.port, h('div', { class: 'bars' }, this.hpTxt, h('div', { class: 'bar', title: 'Vida' }, this.hp), h('div', { class: 'bar', title: 'Chaleco' }, this.armor), h('div', { class: 'bar', title: 'Combustible' }, this.fuel))),
+      h('div', { class: 'me' }, this.port, h('div', { class: 'bars' }, this.hpTxt, h('div', { class: 'bar', title: 'Vida' }, this.hp), h('div', { class: 'bar', title: 'Chaleco' }, this.armor), this.fuelBar)),
       this.slots, h('div', { class: 'gold' }, this.goldHint, this.gold), this.board), this.shop, this.yard);
   }
   toggleBuild(v = this.piece < 0): void { if (v) this.toggleShop(false); this.piece = v ? this.lastPiece : -1; this.yard.hidden = !v; this.yardKey = ''; }
@@ -143,6 +145,7 @@ export class Hud {
   events(s: Sim, me: Unit): void {
     if (s.core(me.team).hitT === s.tick && s.tick - this.alertT > 900) { this.alertT = s.tick; this.say('¡Atacan tu núcleo!'); }
     for (const e of s.events) {
+      if (e.t === 'pack' && e.a === me.id) this.say('¡Te han reventado la mochila cohete!', 260); else if (e.t === 'empty' && e.b === me.id) this.say(`${WEAPONS[e.a]!.name} sin munición: rellénala en la tienda`);
       if (e.t === 'kill') {
         const v = s.units[e.b]!, k = e.a >= 0 ? s.units[e.a]! : null, w = WEAPONS[e.c];
         const row = h('div', {}, k && h('span', { class: `t${k.team}c` }, k.name), w ? h('img', { src: iconUrl(w.id), alt: w.name }) : h('span', { class: 'soft' }, 'cayó'), h('span', { class: `t${v.team}c` }, v.name));
@@ -162,34 +165,34 @@ export class Hud {
     const left = SUDDEN_DEATH - s.tick, q = Math.max(0, Math.ceil(left / 60));
     this.time.textContent = left > 0 ? `${Math.floor(q / 60)}:${String(q % 60).padStart(2, '0')}` : '¡YA!';
     this.hp.style.width = `${me.hp}%`; this.hp.style.background = me.hp > 40 ? '#7fd06a' : '#ff5a3c'; this.hpTxt.textContent = me.alive ? String(Math.ceil(me.hp)) : '0';
-    this.armor.style.width = `${(me.armor / 60) * 100}%`; this.fuel.style.width = `${(me.fuel / me.maxFuel) * 100}%`;
+    this.armor.style.width = `${(me.armor / 60) * 100}%`; this.fuelBar.hidden = me.pack <= 0; if (me.pack > 0) { this.fuel.style.width = `${(me.fuel / me.maxFuel) * 100}%`; this.pack.style.width = `${(me.pack / PACK_HP) * 100}%`; this.pack.style.background = me.pack > PACK_HP * 0.5 ? '#cfd6e4' : '#ff7a5c'; }
     r.portrait(this.port.getContext('2d')!, me);
     this.gold.textContent = String(Math.floor(me.gold)); this.shopGold.textContent = this.gold.textContent;
     const can = s.canShop(me); this.goldHint.textContent = can ? 'B: tienda · C: construir' : 'C: construir';
     if (!me.alive) { this.msg.textContent = `Reapareces en ${Math.ceil(me.respawn / 60)}`; this.msgT = 1; } else if (this.msgT > 0 && --this.msgT === 0) this.msg.textContent = '';
-    this.hint.hidden = s.tick > 60 * 25; if (s.tick === 1 || !this.hint.textContent) this.hint.textContent = 'Clic derecho para cavar. Mantén W para volar. B abre la tienda y C construye.';
+    this.hint.hidden = s.tick > 60 * 25; if (s.tick === 1 || !this.hint.textContent) this.hint.textContent = 'Clic derecho para cavar. W trepa las escaleras y S las baja. B abre la tienda y C construye.';
     this.drawSlots(me); this.slots.hidden = this.piece >= 0; if (this.piece >= 0) this.drawYard(me); if (this.shopOpen) this.drawShop(s, me); if (this.frame % 3 === 0) this.drawMap(s, me, r);
     this.board.hidden = !tab; if (tab && this.frame % 15 === 1) this.board.replaceChildren(scoreboard(s, me));
   }
   private drawSlots(me: Unit): void {
-    const key = `${me.cur}|${me.reload > 0 ? 1 : 0}|${me.inv.map((i) => `${i.id}.${i.ammo}`)}`;
+    const key = `${me.cur}|${me.reload > 0 ? 1 : 0}|${me.inv.map((i) => `${i.id}.${i.ammo}.${i.res}`)}`;
     if (key === this.slotKey) return;
     this.slotKey = key;
-    this.slots.replaceChildren(...me.inv.map((it, i) => { const w = WEAPONS[it.id]!; return h('div', { class: `slot${i === me.cur ? ' on' : ''}`, title: w.name }, h('small', {}, i < 9 ? String(i + 1) : i === 9 ? '0' : ''), h('img', { src: iconUrl(it.id), alt: w.name }), h('b', {}, it.rl > 0 ? '…' : w.mag || w.pack ? String(it.ammo) : '')); }));
+    this.slots.replaceChildren(...me.inv.map((it, i) => { const w = WEAPONS[it.id]!; return h('div', { class: `slot${i === me.cur ? ' on' : ''}${w.stock && !it.ammo && !it.res ? ' dry' : ''}`, title: w.name }, h('small', {}, i < 9 ? String(i + 1) : i === 9 ? '0' : ''), h('img', { src: iconUrl(it.id), alt: w.name }), h('b', {}, it.rl > 0 ? '…' : w.stock ? `${it.ammo}/${it.res}` : w.mag || w.pack ? String(it.ammo) : '')); }));
   }
   private drawShop(s: Sim, me: Unit): void {
-    const list = WEAPONS.filter((w) => w.cat === this.cat && w.price > 0), deny = list.map((w) => s.denyBuy(me, w.id)), key = `${this.cat}|${deny}|${me.fuelLevel}`;
+    const list = WEAPONS.filter((w) => w.cat === this.cat && w.price > 0), deny = list.map((w) => s.denyBuy(me, w.id)), key = `${this.cat}|${deny}|${me.fuelLevel}|${list.map((w) => s.priceOf(me, w.id))}`;
     if (key === this.shopKey) return;
     this.shopKey = key;
     this.tabs.replaceChildren(seg(CATS, this.cat, (c) => { this.cat = c; this.shopKey = ''; this.desc.textContent = ''; }, false, 'Categorías'));
     const focus = (document.activeElement as HTMLElement | null)?.dataset?.id;
     this.goods.replaceChildren(...list.map((w, i) => {
-      const show = (): void => { this.desc.textContent = w.desc; };
+      const show = (): void => { this.desc.textContent = w.stock ? `${w.desc} Munición limitada: ${w.mag + w.stock} disparos; rellenarla cuesta ${Math.round((w.price * AMMO_PRICE) / 10) * 10}.` : w.desc; }, refill = !!w.stock && !!me.owns(w.id);
       return h('button', { class: 'good', type: 'button', 'data-id': w.id, 'aria-disabled': String(!!deny[i]), onmouseenter: show, onfocus: show, onclick: (e: MouseEvent) => {
         if (!deny[i]) this.send(CMD_BUY + w.id);
         if (e.detail) (e.currentTarget as HTMLElement).blur(); // que Espacio (saltar) no vuelva a comprar
       } },
-        h('img', { src: iconUrl(w.id), alt: '' }), h('span', {}, w.name), h('b', {}, String(s.priceOf(me, w.id))), deny[i] ? h('small', {}, deny[i]) : null);
+        h('img', { src: iconUrl(w.id), alt: '' }), h('span', {}, refill ? `Munición: ${w.name}` : w.name), h('b', {}, String(s.priceOf(me, w.id))), deny[i] ? h('small', {}, deny[i]) : null);
     }));
     if (focus) this.goods.querySelector<HTMLElement>(`[data-id="${focus}"]`)?.focus();
   }
@@ -198,7 +201,7 @@ export class Hud {
     if (this.mapRev !== t.rev && this.frame % 24 === 0 || this.mapRev < 0) {
       this.mapRev = t.rev;
       const g = this.terr.getContext('2d')!, img = g.createImageData(mw, mh), b = new Uint32Array(img.data.buffer), shut = new Uint8Array(mw);
-      const C: Record<number, number> = { [M.DIRT]: 0xff30435f, [M.LOOSE_DIRT]: 0xff30435f, [M.GRASS]: 0xff40944a, [M.STONE]: 0xff70605f, [M.GOLD]: 0xff32b6f2, [M.BEDROCK]: 0xff2d1f22, [M.RUBBLE]: 0xff7d7176 };
+      const C: Record<number, number> = { [M.DIRT]: 0xff30435f, [M.LOOSE_DIRT]: 0xff30435f, [M.GRASS]: 0xff40944a, [M.STONE]: 0xff70605f, [M.GOLD]: 0xff32b6f2, [M.BEDROCK]: 0xff2d1f22, [M.RUBBLE]: 0xff7d7176, [M.RUIN]: 0xff7a909a, [M.LADDER]: 0xff2f68a3 };
       for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) { const i = y * 4 * t.w + x * 4, m = t.mat[i]!; if (m) shut[x] = 1; b[y * mw + x] = m ? C[m] ?? (x < mw / 2 ? 0xffc8a08a : 0xff85a0d0) : t.bg[i]! > BG.EARTH || (t.bg[i] && shut[x]) ? 0xff2a1e22 : 0; }
       g.putImageData(img, 0, 0);
     }

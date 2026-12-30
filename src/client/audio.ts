@@ -73,6 +73,8 @@ export class Audio {
         case 'buy': case 'loot': if (mine) { this.tone('square', 520, 780, 0.09, 0.1); this.tone('square', 1040, 1040, 0.12, 0.08, 0, this.ctx.currentTime + 0.08); } break;
         case 'reload': if (mine) { this.hiss(2500, 1500, 0.03, 0.2, 0, 'bandpass'); this.hiss(1800, 900, 0.04, 0.25, 0, 'bandpass', this.ctx.currentTime + 0.07); } break;
         case 'repair': if (v > 0.05) this.tone('triangle', 420, 640, 0.09, 0.2 * v, pan); break;
+        case 'empty': if (mine) this.hiss(3000, 2000, 0.025, 0.25, 0, 'bandpass'); break;
+        case 'pack': if (v > 0.03) { this.hiss(4500, 900, 0.8, 0.4 * v, pan, 'highpass'); this.tone('sawtooth', 700, 80, 0.5, 0.2 * v, pan); } break;
         case 'jump': if (v > 0.2 && this.gate('jump', 60)) this.tone('triangle', 190, 300, 0.07, 0.09 * v, pan); break;
         case 'clink': if (v > 0.1 && this.gate('clink', 50)) this.tone('square', 900, 600, 0.03, 0.05 * v, pan); break;
         case 'siren': case 'sudden': for (let i = 0; i < 3; i++) this.tone('sawtooth', 420, 760, 0.42, 0.12, 0, this.ctx.currentTime + i * 0.5); break;

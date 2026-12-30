@@ -1,4 +1,4 @@
-import { BG, BURN, COST, FORT, HP, LOOSE, M, SOLID } from './materials.ts';
+import { BG, BURN, COST, FORT, HP, LOOSE, M, SOIL, SOLID } from './materials.ts';
 import { hash2 } from './math.ts';
 
 export const RCHUNK = 64; // trozo de render
@@ -7,8 +7,10 @@ export const BLOCK = 4; // bloque estructural
 const BUDGET = 150; // voladizo máximo acumulado
 const INF = 999;
 /** Bloques de peso que aguanta un píxel de cada material de obra (0 = sin límite). */
-const LOADCAP = new Float32Array(16);
-LOADCAP[M.BRICK] = 42; LOADCAP[M.CONCRETE] = 68; LOADCAP[M.METAL] = 104; LOADCAP[M.COLUMN] = 73; LOADCAP[M.WOOD] = 39; LOADCAP[M.PLATFORM] = 39; LOADCAP[M.DOOR0] = 39; LOADCAP[M.DOOR1] = 39;
+const LOADCAP = new Float32Array(HP.length);
+LOADCAP[M.BRICK] = 42; LOADCAP[M.CONCRETE] = 68; LOADCAP[M.METAL] = 104; LOADCAP[M.COLUMN] = 73; LOADCAP[M.WOOD] = 39; LOADCAP[M.PLATFORM] = 39; LOADCAP[M.DOOR0] = 39; LOADCAP[M.DOOR1] = 39; LOADCAP[M.LADDER] = 39; LOADCAP[M.RUIN] = 60;
+/** Parte del área de una explosión que llega a arrancar lo que no es fortaleza: así el campo de batalla dura más. */
+const SOIL_BLAST = 0.6;
 
 export interface BlastResult { cells: number; gold: number; fort: [number, number] }
 /** Trozo de estructura que se desprende: rectángulo de materiales con huecos (0). */
@@ -29,7 +31,7 @@ export class Terrain {
   private readonly aw: number; private readonly ah: number;
   private active: Uint8Array; private nextActive: Uint8Array;
   private readonly bw: number; private readonly bh: number;
-  private readonly bCount: Uint8Array; private readonly bCost: Uint8Array; private readonly bDirty: Uint8Array; private readonly bNat: Uint8Array;
+  private readonly bCount: Uint8Array; private readonly bCost: Uint8Array; private readonly bDirty: Uint8Array; private readonly bNat: Uint8Array; private readonly bLad: Uint8Array;
   /** Contacto de cada bloque con el de arriba y el de la izquierda, recalculado solo al cambiar. */
   private readonly bUp: Uint8Array; private readonly bLeft: Uint8Array;
   private readonly dist: Int16Array;
@@ -58,7 +60,7 @@ export class Terrain {
     this.bw = Math.ceil(w / BLOCK); this.bh = Math.ceil(h / BLOCK);
     const b = this.bw * this.bh;
     this.bCount = new Uint8Array(b); this.bCost = new Uint8Array(b); this.bDirty = new Uint8Array(b).fill(1);
-    this.bNat = new Uint8Array(b); this.bUp = new Uint8Array(b); this.bLeft = new Uint8Array(b);
+    this.bNat = new Uint8Array(b); this.bLad = new Uint8Array(b); this.bUp = new Uint8Array(b); this.bLeft = new Uint8Array(b);
     this.dist = new Int16Array(b); this.bgDist = new Uint8Array(b);
     this.parent = new Int32Array(b); this.order = new Int32Array(b); this.load = new Float32Array(b);
   }
@@ -74,7 +76,7 @@ export class Terrain {
   /** Sólido para un jugador: atraviesa plataformas y las puertas de su equipo. */
   solidUnit(x: number, y: number, team: number): boolean {
     const m = this.get(x, y);
-    if (m === M.AIR || m === M.COLUMN || m === M.PLATFORM) return false;
+    if (m === M.AIR || m === M.COLUMN || m === M.PLATFORM || m === M.LADDER) return false;
     return m !== (team === 0 ? M.DOOR0 : M.DOOR1);
   }
   /** Proyectiles aliados cruzan las puertas y plataformas propias. */
@@ -105,7 +107,7 @@ export class Terrain {
     if (!LOOSE[old] || !LOOSE[m]) {
       this.bDirty[(y >> 2) * this.bw + (x >> 2)] = 1;
       this.supportDirty = true;
-      if (y < this.ground && FORT[old]) this.facade = true;
+      if (y < this.ground && LOADCAP[old]) this.facade = true;
     }
   }
 
@@ -124,7 +126,7 @@ export class Terrain {
     return m;
   }
 
-  /** Daño circular. falloff=0 aplica el mismo daño en todo el disco; `spare` protege la estructura de ese equipo. */
+  /** Daño circular. falloff=0 aplica el mismo daño en todo el disco; `spare` protege la estructura de ese equipo, pero no sus escombros. */
   blast(cx: number, cy: number, r: number, power: number, falloff = 1, fire = false, spare = -1): BlastResult {
     const out: BlastResult = { cells: 0, gold: 0, fort: [0, 0] };
     const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(this.w - 1, Math.ceil(cx + r));
@@ -136,14 +138,14 @@ export class Terrain {
       const i = y * this.w + x;
       if (falloff && d < 0.6 && this.bg[i]! > BG.EARTH) { this.bg[i] = y < this.ground ? BG.NONE : BG.EARTH; this.touch(x, y); }
       const m = this.mat[i]!;
-      if (m === M.AIR || (FORT[m] && spare === (x < this.w / 2 ? 0 : 1))) continue;
+      if (m === M.AIR || (FORT[m] && spare === (x < this.w / 2 ? 0 : 1) && this.blue[i] === m) || (falloff && d > SOIL_BLAST && !FORT[m] && !LOOSE[m])) continue;
       let p = power * (1 - falloff * d) * (0.85 + 0.3 * hash2(x, y, 7));
       if (fire) p = BURN[m] ? p : 0;
       const k = this.hit(x, y, p);
       if (!k) continue;
       out.cells++;
       if (k === M.GOLD) out.gold++;
-      if (FORT[k]) out.fort[x < this.w / 2 ? 0 : 1]++;
+      if (FORT[k] && this.blue[i] === k) out.fort[x < this.w / 2 ? 0 : 1]++;
     }
     return out;
   }
@@ -159,7 +161,7 @@ export class Terrain {
       if (!b) continue;
       const m = this.mat[i]!;
       if (m === b) { if (this.hp[i]! < HP[b]!) { this.hp[i] = HP[b]!; this.touch(x, y); n++; } continue; }
-      if ((m !== M.AIR && !LOOSE[m]) || blocked(x, y)) continue;
+      if (blocked(x, y)) continue; // también sustituye los escombros que ocupan el sitio
       this.set(x, y, b); n++;
     }
     return n;
@@ -205,12 +207,12 @@ export class Terrain {
       const b = by * bw + bx;
       if (!this.bDirty[b]) continue;
       this.bDirty[b] = 0;
-      let n = 0, c = 0, nat = 0;
+      let n = 0, c = 0, nat = 0, lad = 0;
       for (let y = by * BLOCK; y < Math.min(h, by * BLOCK + BLOCK); y++) for (let x = bx * BLOCK; x < Math.min(w, bx * BLOCK + BLOCK); x++) {
         const m = mat[y * w + x]!;
-        if (m !== M.AIR && !LOOSE[m]) { n++; c += COST[m]!; if (!FORT[m]) nat++; }
+        if (m !== M.AIR && !LOOSE[m]) { n++; c += COST[m]!; nat += SOIL[m]!; if (m === M.LADDER) lad++; }
       }
-      this.bCount[b] = n; this.bNat[b] = nat * 2 > n ? 1 : 0; this.bCost[b] = n ? Math.max(1, Math.round(c / n)) : 0;
+      this.bCount[b] = n; this.bNat[b] = nat * 2 > n ? 1 : 0; this.bLad[b] = lad * 2 > n ? 1 : 0; this.bCost[b] = n ? Math.max(1, Math.round(c / n)) : 0;
       this.touchUp(bx, by); this.touchLeft(bx, by);
       if (by + 1 < bh) this.touchUp(bx, by + 1);
       if (bx + 1 < bw) this.touchLeft(bx + 1, by);
@@ -255,7 +257,7 @@ export class Terrain {
   }
 
   private propagate(): void {
-    const { bw, bh, bCount, bCost, dist, buckets } = this;
+    const { bw, bh, bCount, bCost, bLad, dist, buckets } = this;
     for (let d = 0; d <= BUDGET; d++) {
       const q = buckets[d]!;
       while (q.length) {
@@ -267,7 +269,7 @@ export class Terrain {
         for (let dir = 0; dir < 4; dir++) {
           if ((dir === 0 && by === 0) || (dir === 1 && by === bh - 1) || (dir === 2 && bx === 0) || (dir === 3 && bx === bw - 1)) continue;
           const n = dir === 0 ? b - bw : dir === 1 ? b + bw : dir === 2 ? b - 1 : b + 1;
-          if (!bCount[n]) continue;
+          if (!bCount[n] || (bLad[b] && !bLad[n])) continue;
           const nd = dir === 0 ? d : d + bCost[n]!;
           if (nd > BUDGET || nd >= dist[n]! || !this.contact(b, dir)) continue;
           dist[n] = nd; this.parent[n] = b; buckets[nd]!.push(n);
@@ -339,7 +341,7 @@ export class Terrain {
   private detach(): Piece[] {
     const { bw, bh, bCount, dist, w, mat } = this;
     const groups = new Map<number, number[]>();
-    const G = 6; // tamaño medio de trozo, en bloques
+    const G = 9; // tamaño medio de trozo, en bloques: grande, para que se reconozca lo que cae
     for (let b = 0; b < dist.length; b++) {
       if (!bCount[b] || dist[b] !== INF) continue;
       const bx = b % bw, by = (b / bw) | 0;

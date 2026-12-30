@@ -1,8 +1,8 @@
 import { Body, LIMB, SEVERABLE, STICKS } from './body.ts';
-import { BURN, LOOSE, M } from './materials.ts';
-import { atan2, clamp, cos, len, PI, sin, TAU } from './math.ts';
+import { BURN, HP, LOOSE, M, SOIL } from './materials.ts';
+import { atan2, clamp, cos, hash2, len, PI, sin, TAU } from './math.ts';
 import type { Sim } from './sim.ts';
-import { pose, UNIT_H, type Unit } from './unit.ts';
+import { GUN, MID, pose, UNIT_H, type Unit } from './unit.ts';
 import { P, W, WEAPONS } from './weapons.ts';
 
 /** Quién causa un daño. owner = -1 para torretas, meteoritos y accidentes. */
@@ -18,7 +18,7 @@ export const PROJ_G: Record<number, number> = {
 };
 export const BLAST_R: Record<number, number> = {
   [P.GRENADE]: 24, [P.LAUNCHED]: 20, [P.ROCKET]: 27, [P.SHELL]: 38, [P.PIERCE]: 34, [P.C4]: 32, [P.MINE]: 20, [P.BOMB]: 30, [P.NUKE]: 100, [P.METEOR]: 26, [P.HOLE]: 30,
-  [P.BOLT]: 26, [P.GUIDED]: 30, [P.CLUSTER]: 18, [P.BOMBLET]: 15, [P.MOLOTOV]: 8, [P.DYNAMITE]: 38, [P.MICRO]: 16, [P.NAPALM]: 18,
+  [P.BOLT]: 26, [P.GUIDED]: 30, [P.CLUSTER]: 18, [P.BOMBLET]: 15, [P.MOLOTOV]: 8, [P.DYNAMITE]: 46, [P.MICRO]: 16, [P.NAPALM]: 18,
 };
 /** Rebotan y esperan a que se consuma la mecha. */
 const BOUNCY = new Set<number>([P.GRENADE, P.CLUSTER, P.DYNAMITE]);
@@ -31,17 +31,17 @@ export function makeBody(s: Sim, u: Unit): Body {
   pose(u, px, py);
   for (let i = 0; i < 11; i++) {
     let x = px[i]!, y = py[i]!;
-    if (s.terrain.solid(x, y)) { x = u.x; y = u.y - 10; } // nunca nacer dentro de un muro
+    if (s.terrain.solid(x, y)) { x = u.x; y = u.y - MID; } // nunca nacer dentro de un muro
     b.x[i] = b.ox[i] = x; b.y[i] = b.oy[i] = y;
   }
-  b.facing = u.facing; b.helmet = u.helmet;
+  b.facing = u.facing; b.helmet = u.helmet; b.pack = u.pack > 0;
   b.push(u.vx, u.vy);
   return b;
 }
 
 export function ragdoll(s: Sim, u: Unit, ticks: number, ix = 0, iy = 0): void {
   if (!u.body) u.body = makeBody(s, u);
-  u.downT = Math.max(u.downT, Math.round(ticks)); u.seat = -1; u.fly = 0;
+  u.downT = Math.max(u.downT, Math.round(ticks)); u.seat = -1; u.fly = 0; u.climb = false;
   const b = u.body;
   for (let i = 0; i < 11; i++) { const k = 0.6 + 0.7 * s.rng.next(); b.ox[i]! -= ix * k; b.oy[i]! -= iy * k; }
 }
@@ -67,13 +67,19 @@ export function hurt(s: Sim, u: Unit, dmg: number, kx: number, ky: number, zone:
   if (!u.alive || u.protect > 0 || dmg <= 0) return;
   dmg *= 0.7; // ajuste global: que dé tiempo a asediar
   if (zone === LIMB.HEAD) {
-    if (u.helmet) { u.helmet = false; if (u.body) u.body.helmet = false; dmg *= 0.35; zone = LIMB.TORSO; s.emit('helmet', u.x, u.y - 20); } else dmg *= 2.2;
+    if (u.helmet) { u.helmet = false; if (u.body) u.body.helmet = false; dmg *= 0.35; zone = LIMB.TORSO; s.emit('helmet', u.x, u.y - UNIT_H); } else dmg *= 2.2;
+  }
+  if (u.pack > 0) {
+    // La mochila para parte de lo que llega por la espalda y sufre con las explosiones y el fuego.
+    const back = zone !== 0 && zone !== LIMB.LEG_L && zone !== LIMB.LEG_R && kx * u.facing > 0.05, p = back ? dmg : zone === 0 ? dmg * 0.6 : zone === LIMB.TORSO && !kx && !ky ? dmg * 0.25 : 0;
+    if (back) dmg *= 0.6;
+    if (p > 0) { hurtPack(s, u, p, src); if (!u.alive) return; }
   }
   const absorbed = Math.min(u.armor, dmg * 0.6);
   u.armor -= absorbed; dmg -= absorbed;
   u.hp -= dmg; u.stagger += dmg;
   if (src.owner >= 0 && src.owner !== u.id) { u.lastHitBy = src.owner; u.lastHitT = s.tick; u.lastHitW = src.w; }
-  s.emit('hit', u.x, u.y - 12, dmg, u.id, atan2(ky, kx));
+  s.emit('hit', u.x, u.y - MID - 2, dmg, u.id, atan2(ky, kx));
   const k = len(kx, ky);
   let limb = zone;
   if (!limb) limb = SEVERABLE[s.rng.int(1, 4)]!;
@@ -93,10 +99,20 @@ export function hurt(s: Sim, u: Unit, dmg: number, kx: number, ky: number, zone:
   } else if (!u.body) { u.vx += kx * 0.5; u.vy += ky * 0.4; }
 }
 
+/** Si la mochila cohete revienta, se pierde y lanza por los aires a quien la lleva. */
+function hurtPack(s: Sim, u: Unit, dmg: number, src: Src): void {
+  const x = u.x - u.facing * 6, y = u.y - MID;
+  u.pack -= dmg; s.emit('spark', x, y, M.METAL);
+  if (u.pack > 0) return;
+  u.pack = 0; u.fuel = 0; u.jet = false; if (u.body) u.body.pack = false;
+  s.emit('pack', x, y, u.id);
+  explode(s, x, y + 6, 13, 40, 24, src.team === u.team ? { ...src, owner: u.id } : src);
+}
+
 export function kill(s: Sim, u: Unit, kx: number, ky: number, zone: number, dmg: number, src: Src): void {
   if (!u.alive) return;
   const b = u.body ?? makeBody(s, u);
-  u.alive = false; u.body = null; u.seat = -1; u.fly = 0; u.deaths++; u.hp = 0;
+  u.alive = false; u.body = null; u.seat = -1; u.climb = false; u.fly = 0; u.deaths++; u.hp = 0;
   for (let i = 0; i < 11; i++) { const k = 0.6 + 0.7 * s.rng.next(); b.ox[i]! -= kx * k; b.oy[i]! -= ky * k; }
   if (zone === LIMB.HEAD && (dmg > 45 || s.rng.chance(0.3 * src.sever))) flingLimb(s, b, LIMB.HEAD, kx, ky - 1);
   else if (zone === 0 || src.sever >= 2) {
@@ -108,7 +124,7 @@ export function kill(s: Sim, u: Unit, kx: number, ky: number, zone: number, dmg:
   const killer = src.owner >= 0 && src.owner !== u.id ? src.owner : s.tick - u.lastHitT < 480 ? u.lastHitBy : -1;
   const weapon = src.owner === killer ? src.w : killer >= 0 ? u.lastHitW : src.w;
   if (killer >= 0) { s.units[killer]!.kills++; s.reward(killer, 120, u.x, u.y - 28); }
-  s.emit('kill', u.x, u.y - 10, killer, u.id, weapon);
+  s.emit('kill', u.x, u.y - MID, killer, u.id, weapon);
   u.respawn = 300 + (s.moduleAlive(u.team, 'cuartel') ? 0 : 210);
   s.scoreKill(u.team);
 }
@@ -134,7 +150,7 @@ export function explode(s: Sim, x: number, y: number, r: number, power: number, 
   const R = r * 1.5 + 8;
   for (const u of s.units) {
     if (!u.alive || (src.team === u.team && src.owner !== u.id)) continue;
-    const dx = u.x - x, dy = u.y - 10 - y, d = len(dx, dy);
+    const dx = u.x - x, dy = u.y - MID - y, d = len(dx, dy);
     if (d > R) continue;
     const f = 1 - d / R, k = (3 + r * 0.12) * (0.4 + f), n = d + 0.5;
     hurt(s, u, dmg * f * (u.id === src.owner ? 0.5 : 1) * 1.25, (dx / n) * k, (dy / n) * k - 1.5, 0, src);
@@ -155,8 +171,8 @@ export function explode(s: Sim, x: number, y: number, r: number, power: number, 
 
 function zoneAt(s: Sim, u: Unit, y: number): number {
   const rel = u.y - y;
-  if (rel >= 16.5) return LIMB.HEAD;
-  if (rel < 9) { const l = s.rng.chance(0.5) ? LIMB.LEG_L : LIMB.LEG_R; return u.limbs & l ? l : (LIMB.LEG_L | LIMB.LEG_R) ^ l; }
+  if (rel >= 19) return LIMB.HEAD;
+  if (rel < 10.4) { const l = s.rng.chance(0.5) ? LIMB.LEG_L : LIMB.LEG_R; return u.limbs & l ? l : (LIMB.LEG_L | LIMB.LEG_R) ^ l; }
   if (s.rng.chance(0.35)) { const l = s.rng.chance(0.5) ? LIMB.ARM_L : LIMB.ARM_R; return u.limbs & l ? l : LIMB.TORSO; }
   return LIMB.TORSO;
 }
@@ -167,11 +183,11 @@ export function touchUnit(s: Sim, u: Unit, x: number, y: number, pad = 0): numbe
     const b = u.body;
     for (const [a, c, , m] of STICKS) {
       if (!(b.mask & m)) continue;
-      if (len((b.x[a]! + b.x[c]!) / 2 - x, (b.y[a]! + b.y[c]!) / 2 - y) < 3.5 + pad) return m;
+      if (len((b.x[a]! + b.x[c]!) / 2 - x, (b.y[a]! + b.y[c]!) / 2 - y) < 4 + pad) return m;
     }
     return 0;
   }
-  if (Math.abs(x - u.x) > 4.5 + pad || y > u.y + pad || y < u.y - UNIT_H - 3 - pad) return 0;
+  if (Math.abs(x - u.x) > 5.2 + pad || y > u.y + pad || y < u.y - UNIT_H - 3 - pad) return 0;
   return zoneAt(s, u, y);
 }
 export function moduleAt(s: Sim, x: number, y: number, team: number, pad = 0): number {
@@ -195,9 +211,9 @@ export function fire(s: Sim, u: Unit): boolean {
   if (!it || u.cd > 0 || u.reload > 0) return false;
   const w = WEAPONS[it.id]!;
   if (w.kind === 'dig') { dig(s, u); return true; }
-  if (w.mag && it.ammo <= 0) { startReload(u); return false; }
+  if (w.mag && it.ammo <= 0) { startReload(u); if (it.rl === 0) { u.cd = 24; s.emit('empty', u.x, u.y - UNIT_H, w.id, u.id); } return false; }
   const oneArm = u.arms() < 2 ? 1 : 0;
-  const c = cos(u.aim), n = sin(u.aim), sy = u.y - 15;
+  const c = cos(u.aim), n = sin(u.aim), sy = u.y - GUN;
   let mx = u.x + c * 9, my = sy + n * 9;
   if (s.terrain.solidShot(mx, my, u.team)) { mx = u.x; my = sy; }
   const src: Src = { owner: u.id, team: u.team, w: w.id, sever: w.sever };
@@ -228,7 +244,7 @@ export function fire(s: Sim, u: Unit): boolean {
     case 'push': sonic(s, u, mx, my, c, n, src); break;
     case 'melee': {
       const hx = u.x + c * 14, hy = sy + 3 + n * 14;
-      const res = s.terrain.blast(hx, hy, 12, w.cell, 0.4, false, u.team);
+      const res = s.terrain.blast(hx, hy, 13, w.cell, 0.4, false, u.team);
       s.rewardBlast(src, res);
       for (const e of s.units) { if (e.team === u.team) continue; const z = touchUnit(s, e, hx, hy, 9); if (z) hurt(s, e, w.dmg, c * w.knock, n * w.knock - 2, z === LIMB.HEAD ? LIMB.TORSO : z, src); }
       const m = moduleAt(s, hx, hy, u.team, 8); if (m >= 0) hurtModule(s, m, w.dmg * 0.8, src);
@@ -255,7 +271,7 @@ export function fire(s: Sim, u: Unit): boolean {
         const m = s.terrain.get(x, y);
         if ((m === M.AIR || LOOSE[m]) && !s.occupied(x, y)) { s.terrain.set(x, y, M.CONCRETE); k++; }
       }
-      used = k > 0; if (used) s.emit('repair', x0 + 5, u.y - 15);
+      used = k > 0; if (used) s.emit('repair', x0 + 5, u.y - GUN);
       break;
     }
     default: return false;
@@ -278,18 +294,18 @@ export function consume(u: Unit, id: number): void {
 }
 export function startReload(u: Unit): void {
   const it = u.inv[u.cur]!, w = WEAPONS[it.id]!;
-  if (!w.mag || u.reload > 0 || it.ammo >= w.mag) return;
+  if (!w.mag || u.reload > 0 || it.ammo >= w.mag || (w.stock && !it.res)) return;
   it.rl = Math.round(w.reload * (u.arms() < 2 ? 1.5 : 1));
 }
 
 export function dig(s: Sim, u: Unit): void {
   if (u.digCd > 0) return;
   const w = WEAPONS[u.owns(W.TALADRO) ? W.TALADRO : W.PICO]!;
-  const c = cos(u.aim), n = sin(u.aim), x = u.x + c * 9, y = u.y - 10 + n * 10;
+  const c = cos(u.aim), n = sin(u.aim), x = u.x + c * 9, y = u.y - MID + n * 10;
   const src: Src = { owner: u.id, team: u.team, w: w.id, sever: w.sever };
-  const res = s.terrain.blast(x, y, 11, w.cell, 0, false, u.team);
+  const res = s.terrain.blast(x, y, 12, w.cell, 0, false, u.team);
   // Segundo corte a la altura del cuerpo: el túnel siempre deja pasar al que cava.
-  const body = s.terrain.blast(u.x + c * 5, u.y - 10 + n * 4, 12.5, w.cell * 0.7, 0, false, u.team);
+  const body = s.terrain.blast(u.x + c * 5, u.y - MID + n * 4, 14, w.cell * 0.7, 0, false, u.team);
   res.cells += body.cells; res.gold += body.gold; res.fort[0] += body.fort[0]; res.fort[1] += body.fort[1];
   s.rewardBlast(src, res);
   u.digCd = w.rof; u.swing = Math.min(w.rof, 12);
@@ -316,13 +332,13 @@ function tesla(s: Sim, u: Unit, x: number, y: number, c: number, n: number, src:
     let best: Unit | null = null, bd = reach;
     for (const e of s.units) {
       if (!e.alive || e.team === u.team || hit.has(e.id)) continue;
-      const dx = e.x - fx, dy = e.y - 11 - fy, d = len(dx, dy);
-      if (d >= bd || (jump === 0 && d > 14 && (dx * c + dy * n) / d < 0.8) || !sees(s, fx, fy, e.x, e.y - 11, u.team)) continue;
+      const dx = e.x - fx, dy = e.y - MID - fy, d = len(dx, dy);
+      if (d >= bd || (jump === 0 && d > 14 && (dx * c + dy * n) / d < 0.8) || !sees(s, fx, fy, e.x, e.y - MID, u.team)) continue;
       bd = d; best = e;
     }
     if (!best) break;
     hit.add(best.id);
-    const tx = best.x, ty = best.y - 11;
+    const tx = best.x, ty = best.y - MID;
     s.emit('arc', fx, fy, tx, ty); hurt(s, best, dmg, (tx > fx ? 1 : -1) * w.knock, -0.6, LIMB.TORSO, src);
     fx = tx; fy = ty; reach = 95; dmg *= 0.75;
   }
@@ -352,8 +368,8 @@ function sonic(s: Sim, u: Unit, x: number, y: number, c: number, n: number, src:
   const cone = (px2: number, py2: number): number => { const dx = px2 - x, dy = py2 - y, d = len(dx, dy) + 0.01; return d > R || (d > 12 && (dx * c + dy * n) / d < 0.75) ? 0 : 1 - (d / R) * 0.6; };
   for (const e of s.units) {
     if (!e.alive || e.team === u.team || e.protect > 0) continue;
-    const f = cone(e.x, e.y - 11);
-    if (!f || !sees(s, x, y, e.x, e.y - 11, u.team)) continue;
+    const f = cone(e.x, e.y - MID);
+    if (!f || !sees(s, x, y, e.x, e.y - MID, u.team)) continue;
     hurt(s, e, w.dmg, c * w.knock * f, n * w.knock * f - 1.8, LIMB.TORSO, src);
   }
   for (const p of s.projs) if (p.src.team !== u.team && !p.stuck && cone(p.x, p.y) > 0) {
@@ -508,7 +524,7 @@ function stepHole(s: Sim, p: Projectile): void {
   const R = 95, k = p.ttl < 20 ? 1.5 : 1, eat = Math.min(44, 8 + (170 - p.ttl) * 0.3);
   for (const u of s.units) {
     if (!u.alive || (u.team === p.src.team && u.id !== p.src.owner)) continue;
-    const dx = p.x - u.x, dy = p.y - (u.y - 10), d = len(dx, dy) + 1;
+    const dx = p.x - u.x, dy = p.y - (u.y - MID), d = len(dx, dy) + 1;
     if (d > R) continue;
     const f = (1 - d / R) * 0.7 * k;
     if (d < 60 && u.immune === 0) ragdoll(s, u, 30);
@@ -547,16 +563,17 @@ export function stepChunks(s: Sim): void {
       const nx = c.x + c.vx / n, ny = c.y + c.vy / n;
       for (let i = 0; i < c.pts.length; i += 2) {
         const X = nx + c.pts[i]! * co - c.pts[i + 1]! * si, Y = ny + c.pts[i]! * si + c.pts[i + 1]! * co;
-        if (t.solid(X, Y)) { hit = true; break; }
+        // Solo frena lo que hace de suelo: rozar una pared no detiene la caída.
+        if (t.solid(X, Y) && !t.solid(X, Y - 6)) { hit = true; break; }
       }
       if (!hit) { c.x = nx; c.y = ny; }
     }
     if (v > 2) {
       const r = Math.sqrt(c.n) * 0.6 + 3;
       for (const u of s.units) {
-        if (!u.alive || c.hurt.includes(u.id) || Math.abs(u.x - c.x) > r + 4 || c.y < u.y - 22 - r || c.y > u.y + r) continue;
+        if (!u.alive || c.hurt.includes(u.id) || Math.abs(u.x - c.x) > r + 4 || c.y < u.y - UNIT_H - 2 - r || c.y > u.y + r) continue;
         c.hurt.push(u.id);
-        hurt(s, u, clamp(c.n * v * 0.035, 4, 85), c.vx * 0.6, c.vy * 0.5, 0, c.src);
+        hurt(s, u, clamp(c.n * v * 0.022, 4, 85), c.vx * 0.6, c.vy * 0.5, 0, c.src);
       }
       s.modules.forEach((m, i) => {
         if (m.hp <= 0 || c.hurt.includes(-1 - i) || Math.abs(m.x - c.x) > m.w / 2 + r || c.y < m.y - m.h - r || c.y > m.y) return;
@@ -566,7 +583,9 @@ export function stepChunks(s: Sim): void {
     if (hit) {
       if (v > 3 && c.hits < 2) {
         // El golpe agrieta lo que hay debajo: así una torre atraviesa pisos al caer.
-        t.blast(c.x, c.y + Math.min(c.h, c.w) / 2, 4 + Math.sqrt(c.n) * 0.4, v * 9);
+        // Sobre tierra solo se asienta: si no, cada trozo molería a los que ya se han posado.
+        const low = c.y + Math.min(c.h, c.w) / 2;
+        if (!SOIL[t.get(c.x, low + 3)]) t.blast(c.x, low, 4 + Math.sqrt(c.n) * 0.4, v * 9);
         s.emit('thud', c.x, c.y, c.n);
         c.vy *= -0.18; c.vx = c.vx * 0.5 + s.rng.range(-0.7, 0.7); c.va = s.rng.range(-0.08, 0.08); c.hits++;
       } else { settle(s, c); c.dead = true; }
@@ -575,21 +594,54 @@ export function stepChunks(s: Sim): void {
   }
   s.chunks = s.chunks.filter((c) => !c.dead);
 }
-/** Convierte el trozo en escombros sueltos. */
+/** En qué se queda cada material al posarse; lo que no aparece se hace escombro. */
+const LANDS: Partial<Record<number, number>> = {
+  [M.DIRT]: M.DIRT, [M.GRASS]: M.DIRT, [M.STONE]: M.STONE, [M.GOLD]: M.GOLD, [M.BRICK]: M.BRICK, [M.CONCRETE]: M.CONCRETE, [M.METAL]: M.METAL, [M.RUIN]: M.RUIN,
+  [M.WOOD]: M.WOOD, [M.PLATFORM]: M.WOOD, [M.DOOR0]: M.WOOD, [M.DOOR1]: M.WOOD,
+};
+/** El trozo se posa: el centro conserva forma y material, agrietado; los bordes se deshacen en escombro y polvo. */
 function settle(s: Sim, c: Chunk): void {
-  const t = s.terrain, co = cos(c.a), si = sin(c.a);
+  const t = s.terrain, co = cos(c.a), si = sin(c.a), R = Math.ceil(Math.sqrt(c.w * c.w + c.h * c.h) / 2) + 1, W0 = t.w;
   s.emit('thud', c.x, c.y, c.n);
-  for (let j = 0; j < c.h; j++) for (let i = 0; i < c.w; i++) {
+  const near = s.units.filter((u) => u.alive && Math.abs(u.x - c.x) < R + 8 && Math.abs(u.y - MID - c.y) < R + 14);
+  const busy = (x: number, y: number): boolean => s.moduleCovers(x, y) || near.some((u) => Math.abs(x + 0.5 - u.x) < 6 && y >= u.y - UNIT_H - 1 && y < u.y);
+  const kept: number[] = [], loose: number[] = [], whole = c.n >= 48, x0 = Math.floor(c.x) - R, y0 = Math.floor(c.y) - R;
+  // Se recorre el destino y no el origen: así un trozo girado no queda lleno de agujeros.
+  for (let y = y0 + R * 2; y >= y0; y--) for (let x = x0; x <= x0 + R * 2; x++) {
+    const dx = x + 0.5 - c.x, dy = y + 0.5 - c.y, i = Math.floor(dx * co + dy * si + c.w / 2), j = Math.floor(dy * co - dx * si + c.h / 2);
+    if (i < 0 || j < 0 || i >= c.w || j >= c.h || x < 0 || x >= W0 || y < 0) continue;
     const m = c.cells[j * c.w + i]!;
-    // Parte del volumen se vuelve polvo; la tierra casi no pierde y rellena el hueco.
-    if (!m || (i * 7 + j * 13) % 10 < (m === M.DIRT || m === M.GRASS || m === M.STONE ? 1 : 4)) continue;
-    const lx = i - c.w / 2, ly = j - c.h / 2;
-    const X = Math.floor(c.x + lx * co - ly * si);
-    let Y = Math.floor(c.y + lx * si + ly * co);
-    for (let k = 0; k < 14 && t.get(X, Y) !== M.AIR; k++) Y--;
-    if (X < 0 || X >= t.w || Y < 0 || t.get(X, Y) !== M.AIR || s.moduleCovers(X, Y)) continue;
-    t.set(X, Y, m === M.DIRT || m === M.GRASS ? M.LOOSE_DIRT : M.RUBBLE);
+    if (!m) continue;
+    const ex = (2 * i + 1) / c.w - 1, ey = (2 * j + 1) / c.h - 1, to = LANDS[m];
+    if (whole && to !== undefined && ex * ex + ey * ey + hash2(i >> 1, j >> 1, c.id) * 0.7 < 1.2) {
+      const now = t.get(x, y);
+      if ((now === M.AIR || LOOSE[now]) && !busy(x, y)) { t.set(x, y, to); t.hp[y * W0 + x] = Math.ceil(HP[to]! * 0.55); kept.push(x, y, to); }
+    } else if (hash2(i, j, 3) < (SOIL[m] ? 0.75 : 0.4)) loose.push(x, y, m === M.DIRT || m === M.GRASS ? M.LOOSE_DIRT : M.RUBBLE);
   }
+  if (!anchor(s, kept, busy)) for (let k = 0; k < kept.length; k += 3) t.set(kept[k]!, kept[k + 1]!, kept[k + 2] === M.DIRT ? M.LOOSE_DIRT : M.RUBBLE);
+  for (let k = 0; k < loose.length; k += 3) {
+    const x = loose[k]!; let y = loose[k + 1]!;
+    for (let q = 0; q < 14 && t.get(x, y) !== M.AIR; q++) y--;
+    if (y >= 0 && t.get(x, y) === M.AIR && !busy(x, y)) t.set(x, y, loose[k + 2]!);
+  }
+}
+/** Calza lo posado contra el terreno firme: compacta los escombros y cierra las rendijas de debajo. */
+function anchor(s: Sim, kept: readonly number[], busy: (x: number, y: number) => boolean): boolean {
+  const t = s.terrain, seen = new Set<number>();
+  let held = false;
+  for (let k = 0; k < kept.length; k += 3) { // vienen de abajo arriba: el primero de cada columna es el más bajo
+    const x = kept[k]!;
+    if (seen.has(x)) continue;
+    seen.add(x);
+    let y = kept[k + 1]! + 1, air = 0;
+    const y1 = y;
+    for (; y < y1 + 28; y++) { const m = t.get(x, y); if (m === M.AIR ? ++air > 5 : !LOOSE[m]) break; }
+    const m = t.get(x, y);
+    if (m === M.AIR || LOOSE[m]) continue;
+    held = true;
+    for (let q = y1; q < y; q++) if (!busy(x, q)) { t.set(x, q, kept[k + 2]!); t.hp[q * t.w + x] = Math.ceil(HP[kept[k + 2]!]! * 0.55); }
+  }
+  return held;
 }
 /** Puntos de contacto del contorno de un trozo. */
 export function outline(w: number, h: number, cells: Uint8Array): number[] {
@@ -599,7 +651,7 @@ export function outline(w: number, h: number, cells: Uint8Array): number[] {
     const edge = i === 0 || j === 0 || i === w - 1 || j === h - 1 || !cells[j * w + i - 1] || !cells[j * w + i + 1] || !cells[(j - 1) * w + i] || !cells[(j + 1) * w + i];
     if (edge) all.push(i - w / 2, j - h / 2);
   }
-  const n = all.length / 2, step = Math.max(1, Math.floor(n / 12)), out: number[] = [];
+  const n = all.length / 2, step = Math.max(1, Math.floor(n / 24)), out: number[] = [];
   for (let k = 0; k < n; k += step) out.push(all[k * 2]!, all[k * 2 + 1]!);
   return out;
 }

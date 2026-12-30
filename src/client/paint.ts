@@ -1,3 +1,4 @@
+import { FORT_W } from '../sim/fortress.ts';
 import { BG, HP, LOOSE, M } from '../sim/materials.ts';
 import { hash2 } from '../sim/math.ts';
 import { RCHUNK, type Terrain } from '../sim/terrain.ts';
@@ -31,7 +32,8 @@ const MORTAR = [pack('#3a4460'), pack('#583530')];
 const CONC = ['#76767e', '#85858c', '#9696a0'].map((c) => pack(c)), METAL = ['#4e586c', '#606c82', '#8d9bb3'].map((c) => pack(c));
 const WOOD = ['#5f3b22', '#7a4d2a', '#936238'].map((c) => pack(c)), GOLDC = ['#c98a1b', '#f2b632', '#fff0a0'].map((c) => pack(c));
 const RUB = ['#5c5864', '#76717d', '#918c97'].map((c) => pack(c)), TEAMC = [pack('#4f8fe8'), pack('#e2593f')], BED = ['#15131d', '#221f2d', '#2f2b3d'].map((c) => pack(c));
-const BLOOD = [0, pack('#8f1f24'), pack('#b32a2a')];
+const RUINC = ['#6f6a5e', '#8a8474', '#a39c88'].map((c) => pack(c)), MOSS = ['#4c6b3a', '#6d8f4a'].map((c) => pack(c)), JOINT = pack('#47443c');
+const BLOOD = [0, pack('#6b141a'), pack('#8f1f24'), pack('#b32a2a')], DRIED = [0, pack('#4a1016'), pack('#62151b'), pack('#7c1d20')];
 
 /** Dibuja el terreno por trozos de 64x64 y solo rehace los que cambian. */
 export class TerrainPainter {
@@ -48,13 +50,18 @@ export class TerrainPainter {
     for (let i = 0; i < t.rw * t.rh; i++) this.chunks.push(canvas(RCHUNK, RCHUNK));
     t.renderDirty.fill(1);
   }
-  addStain(x: number, y: number): void {
+  /** Salpicadura de sangre. También mancha las paredes de fondo. */
+  splat(x: number, y: number, r: number): void {
+    for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (i * i + j * j <= r * r + 0.5 && (r < 1 || N1[((y + j) & 255) * NT + ((x + i) & 255)]! > 50)) this.addStain(x + i, y + j);
+  }
+  private addStain(x: number, y: number): void {
     x |= 0; y |= 0;
     const t = this.t;
     if (x < 0 || y < 0 || x >= t.w || y >= t.h) return;
     const i = y * t.w + x;
-    if (!t.mat[i]) return;
-    this.stain[i] = 1 + (N1[(y & 255) * NT + (x & 255)]! & 1);
+    if (!t.mat[i] && t.bg[i]! <= BG.EARTH) return;
+    const n = N1[(y & 255) * NT + (x & 255)]!;
+    this.stain[i] = n < 70 ? 1 : n < 170 ? 2 : 3;
     t.renderDirty[(y >> 6) * t.rw + (x >> 6)] = 1;
   }
   /** Color de un material aislado, para escombros y partículas. */
@@ -85,7 +92,15 @@ export class TerrainPainter {
       case M.WOOD: return WOOD[(x + (n >> 7)) % 4 === 0 ? 0 : s]!;
       case M.PLATFORM: return y % 4 === 3 || x % 9 === 0 ? WOOD[0]! : WOOD[y % 4 === 0 ? 2 : 1]!;
       case M.DOOR0: case M.DOOR1: return y % 14 < 3 ? METAL[y % 14 === 1 ? 2 : 0]! : x % 4 === 0 ? WOOD[0]! : y % 14 === 8 ? TEAMC[m - M.DOOR0]! : WOOD[s ? 1 : 2]!;
-      case M.COLUMN: return mul(side ? BRICKS[1]![1]! : BRICKS[0]![1]!, x % 4 === 0 ? 0.45 : x % 4 === 1 ? 0.92 : 0.7);
+      case M.RUIN: {
+        // Sillares grandes e irregulares con musgo.
+        const row = Math.floor(y / 8), bx = x + (row & 1 ? 7 : 0) + (N1[(row * 11) & 255]! & 3), v = N1[((row * 5) & 255) * NT + (Math.floor(bx / 14) & 255)]!;
+        if (n2 > 172 && n > 90) return MOSS[n & 1]!;
+        if (y % 8 === 0 || bx % 14 === 0) return JOINT;
+        return RUINC[y % 8 === 1 ? 2 : v < 90 ? 0 : s === 2 ? 2 : 1]!;
+      }
+      case M.LADDER: return WOOD[y % 5 === 0 ? 2 : 1]!;
+      case M.COLUMN: if (x > FORT_W && x < this.t.w - FORT_W) return mul(RUINC[1]!, x % 4 === 0 ? 0.42 : x % 4 === 1 ? 0.85 : 0.62); return mul(side ? BRICKS[1]![1]! : BRICKS[0]![1]!, x % 4 === 0 ? 0.45 : x % 4 === 1 ? 0.92 : 0.7);
       default: return RUB[s]!;
     }
   }
@@ -99,21 +114,24 @@ export class TerrainPainter {
       const x = ox + i, y = oy + j, o = j * RCHUNK + i;
       if (x >= w || y >= h) { buf[o] = 0; continue; }
       const q = y * w + x, m = mat[q]!, side = x < w / 2 ? 0 : 1;
-      if (!m) {
+      // Entre los peldaños de una escalera se ve el fondo.
+      const rail = m === M.LADDER && (mat[q - 1] !== M.LADDER || mat[q + 1] !== M.LADDER || y % 5 === 0);
+      if (!m || (m === M.LADDER && !rail)) {
         const b = bg[q]!;
         if (!b || (b === BG.EARTH && y < sky[i]!)) { buf[o] = 0; continue; }
         let c = b === BG.EARTH ? this.earth[N2[(y & 255) * NT + (x & 255)]! >> 7 ? 1 : N1[(y & 255) * NT + (x & 255)]! < 40 ? 2 : 0]!
-          : mul(this.solid(b === BG.BRICK ? M.BRICK : b === BG.METAL ? M.METAL : M.CONCRETE, x, y, side), 0.36);
+          : mul(this.solid(b === BG.BRICK ? M.BRICK : b === BG.METAL ? M.METAL : b === BG.RUIN ? M.RUIN : M.CONCRETE, x, y, side), 0.36);
         // Sombra del techo y de la pared izquierda, que se difumina en unos píxeles.
         let sh = 1;
-        for (let d = 1; d <= 6 && sh === 1; d++) if ((y >= d && mat[q - w * d]) || (d < 4 && x >= d && mat[q - d])) sh = 0.5 + d * 0.075;
+        for (let d = 1; d <= 6 && sh === 1; d++) if ((y >= d && mat[q - w * d]) || (d < 4 && x >= d && mat[q - d] && mat[q - d] !== M.LADDER)) sh = 0.5 + d * 0.075;
         if (sh < 1) c = mul(c, sh);
+        if (stain[q] && b > BG.EARTH) c = DRIED[stain[q]!]!;
         buf[o] = c;
         continue;
       }
       let c = this.solid(m, x, y, side);
       const up = y > 0 && !mat[q - w], dn = y < h - 1 && !mat[q + w], sd = (x > 0 && !mat[q - 1]) || (x < w - 1 && !mat[q + 1]);
-      if (m !== M.COLUMN) { if (up) c = mul(c, 1.32); else if (dn || sd) c = mul(c, 0.58); else if (y > 1 && !mat[q - 2 * w]) c = mul(c, 1.14); else if ((x > 1 && !mat[q - 2]) || (x < w - 2 && !mat[q + 2]) || (y < h - 2 && !mat[q + 2 * w])) c = mul(c, 0.82); }
+      if (m !== M.COLUMN && m !== M.LADDER) { if (up) c = mul(c, 1.32); else if (dn || sd) c = mul(c, 0.58); else if (y > 1 && !mat[q - 2 * w]) c = mul(c, 1.14); else if ((x > 1 && !mat[q - 2]) || (x < w - 2 && !mat[q + 2]) || (y < h - 2 && !mat[q + 2 * w])) c = mul(c, 0.82); }
       const f = hp[q]! / HP[m]!;
       if (f < 0.75 && N1[((y * 3) & 255) * NT + ((x * 5) & 255)]! > 90 + f * 180) c = mul(c, 0.55);
       if (stain[q]) c = BLOOD[stain[q]!]!;
@@ -130,7 +148,7 @@ export class TerrainPainter {
       for (let r = 0; r < t.rh; r++) if (t.renderDirty[r * t.rw + c]) { dirty = true; break; }
       if (!dirty) continue;
       for (let x = c * RCHUNK; x < Math.min(w, (c + 1) * RCHUNK); x++) {
-        let y = 0; while (y < h && (!mat[y * w + x] || LOOSE[mat[y * w + x]!])) y++; // los escombros en caída no tapan el cielo
+        let y = 0; while (y < h && (!mat[y * w + x] || LOOSE[mat[y * w + x]!] || mat[y * w + x] === M.LADDER)) y++; // los escombros en caída no tapan el cielo
         if (open[x] !== y) { if (Math.max(y, open[x]!) > t.ground - 60) changed = true; open[x] = y; }
       }
       if (changed) for (let r = Math.floor((t.ground - 60) / RCHUNK); r < t.rh; r++) for (let q = Math.max(0, c - 1); q <= Math.min(t.rw - 1, c + 1); q++) t.renderDirty[r * t.rw + q] = 1;

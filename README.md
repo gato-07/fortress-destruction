@@ -28,7 +28,8 @@ Para que los navegadores se encuentren se usa el servicio público y gratuito de
 | Acción | Tecla |
 | --- | --- |
 | Moverse / saltar / bajar | `A` `D` / `W` o `Espacio` / `S` |
-| Mochila cohete | Mantener salto en el aire |
+| Escaleras de mano | `W` sube, `S` baja; dirección y salto para soltarse |
+| Mochila cohete (se compra) | Mantener salto en el aire |
 | Disparar / cavar | Clic izquierdo / clic derecho o `Mayús` |
 | Armas | `1`–`0`, rueda, `Q` |
 | Recargar, granada, detonar C4 | `R`, `G`, `E` |
@@ -43,13 +44,16 @@ Para que los navegadores se encuentren se usa el servicio público y gratuito de
 - **Bóveda**: +3 de oro por segundo; si la destruyen, cada rival cobra 250. **Cuartel**: acorta la reaparición. **Torretas**: se pueden reconstruir.
 - **Oro**: ingreso pasivo, bajas, demolición, vetas del subsuelo y cajas en paracaídas.
 - **Tienda**: dentro de tu fortaleza o mientras esperas a reaparecer. Lo comprado se conserva al morir, salvo casco y chaleco.
+- **Munición**: las armas especiales tienen una reserva limitada. El arma nunca se pierde: cuando se agota, la tienda la rellena por el 30 % de su precio. Las armas básicas tienen munición infinita.
+- **Mochila cohete**: cuesta 2000 de oro. Los disparos por la espalda, las explosiones y el fuego la dañan; si revienta, hay que comprar otra. Morir no la quita.
+- **Ruinas**: entre las fortalezas hay torres, casas, un torreón con puentes y una galería subterránea con oro. No son de nadie y dan altura y cobertura.
 - **Muerte súbita** a los 8 minutos: caen los escudos, los núcleos se desgastan y llueven meteoritos.
 
 ## Construcción
 
 Se construye en cualquier sitio, a menos de 130 px del soldado y con apoyo. Las estructuras son terreno: se rompen, arden y se derrumban igual que las fortalezas, y el kit de reparación las rehace.
 
-- **Estructuras**: muros de madera, hormigón y acero, pasarela, losa, escalera, pilar, puerta y fortín.
+- **Estructuras**: muros de madera, hormigón y acero, pasarela, losa, rampa, escalera de mano, pilar, puerta y fortín.
 - **Máquinas** (con máximo por equipo): cañón de bala humana, mortero fijo, ametralladora fija, torreta automática, extractor de oro y trampolín. Se pueden desmontar por la mitad de su precio.
 - **Cañón y mortero**: el cursor marca dirección y fuerza, y se ve la trayectoria. En vuelo, `A`/`D` corrigen y el salto corta.
 
@@ -70,7 +74,7 @@ En píxeles por segundo, medida con `tests/dig.prueba.ts` como guardia:
 | `src/client` | Render, partículas, audio, controles, interfaz |
 | `src/net` | Conexión entre navegadores y sala del anfitrión |
 
-- **Estructura** (`terrain.ts`): el apoyo se propaga desde la roca madre en bloques de 4×4. Avanzar en horizontal gasta presupuesto según el material y cada bloque soporta un peso máximo. Lo que queda sin apoyo se parte en trozos que caen, dañan y se convierten en escombros. La tierra aguanta sobre túneles de hasta 40 px.
+- **Estructura** (`terrain.ts`): el apoyo se propaga desde la roca madre en bloques de 4×4. Avanzar en horizontal gasta presupuesto según el material y cada bloque soporta un peso máximo. Lo que queda sin apoyo se parte en trozos grandes que caen, dañan y se quedan donde aterrizan con su forma, agrietados y con los bordes hechos polvo. La tierra aguanta sobre túneles de hasta 40 px.
 - **Online**: la sala del anfitrión no simula, solo ordena las entradas de cada turno (30 por segundo) y las reparte. Cada cliente ejecuta la misma partida. Por eso `src/sim` no puede usar `Math.random`, `Math.sin` ni similares; hay una prueba que lo vigila, y los clientes comparan una huella del estado cada 10 segundos.
 
 Para añadir un arma basta una entrada en `weapons.ts` y su sprite en `sprites.ts`. Para una fortaleza, una función en `fortress.ts` (los planos van a escala 1 y `FORT_SCALE` los agranda). Para una pieza de construcción, una entrada en `build.ts`.

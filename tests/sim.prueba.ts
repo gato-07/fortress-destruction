@@ -38,9 +38,9 @@ describe('terreno', () => {
     const s = make(), t = s.terrain;
     explode(s, 900, BEDROCK_Y + 5, 60, 9999, 0, src(-1, -1));
     expect(t.get(900, BEDROCK_Y + 12)).toBe(M.BEDROCK);
-    for (let x = 700; x < 720; x++) for (let y = 100; y < 110; y++) t.set(x, y, M.RUBBLE);
+    for (let x = 600; x < 620; x++) for (let y = 100; y < 110; y++) t.set(x, y, M.RUBBLE);
     run(s, 400);
-    for (let x = 640; x < 780; x++) for (let y = 0; y < 330; y++) expect(t.get(x, y)).not.toBe(M.RUBBLE);
+    for (let x = 574; x < 656; x++) for (let y = 0; y < 330; y++) expect(t.get(x, y)).not.toBe(M.RUBBLE);
   });
   it('el kit repara según el plano', () => {
     const s = make(), t = s.terrain, u = s.units[0]!;

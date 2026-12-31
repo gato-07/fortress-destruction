@@ -34,11 +34,16 @@ const WOOD = ['#5f3b22', '#7a4d2a', '#936238'].map((c) => pack(c)), GOLDC = ['#c
 const RUB = ['#5c5864', '#76717d', '#918c97'].map((c) => pack(c)), TEAMC = [pack('#4f8fe8'), pack('#e2593f')], BED = ['#15131d', '#221f2d', '#2f2b3d'].map((c) => pack(c));
 const RUINC = ['#6f6a5e', '#8a8474', '#a39c88'].map((c) => pack(c)), MOSS = ['#4c6b3a', '#6d8f4a'].map((c) => pack(c)), JOINT = pack('#47443c');
 const BLOOD = [0, pack('#6b141a'), pack('#8f1f24'), pack('#b32a2a')], DRIED = [0, pack('#4a1016'), pack('#62151b'), pack('#7c1d20')];
+const BLOODC = ['', '#6b141a', '#8f1f24', '#b32a2a'], DRIEDC = ['', '#4a1016', '#62151b', '#7c1d20'];
+
+/** Columna sin cambios desde el último dibujo. */
+const CLEAN = 32767;
 
 /** Dibuja el terreno por trozos de 64x64 y solo rehace los que cambian. */
 export class TerrainPainter {
   private readonly t: Terrain; private readonly chunks: [HTMLCanvasElement, CanvasRenderingContext2D][] = [];
   private readonly img = new ImageData(RCHUNK, RCHUNK); private readonly buf = new Uint32Array(this.img.data.buffer);
+  private readonly painted: Uint8Array; private turn = 0;
   readonly stain: Uint8Array;
   /** Primera fila no vacía de cada columna: por encima se ve el cielo aunque antes hubiera tierra. */
   readonly open: Int16Array;
@@ -48,7 +53,7 @@ export class TerrainPainter {
     const b = BIOME[biome]!;
     this.dirt = b.dirt.map((c) => pack(c)); this.grass = b.grass.map((c) => pack(c)); this.stone = b.stone.map((c) => pack(c)); this.earth = b.earth.map((c) => pack(c));
     for (let i = 0; i < t.rw * t.rh; i++) this.chunks.push(canvas(RCHUNK, RCHUNK));
-    t.renderDirty.fill(1);
+    t.renderDirty.fill(1); t.colTop.fill(0); this.painted = new Uint8Array(t.rw * t.rh);
   }
   /** Salpicadura de sangre. También mancha las paredes de fondo. */
   splat(x: number, y: number, r: number): void {
@@ -60,9 +65,11 @@ export class TerrainPainter {
     if (x < 0 || y < 0 || x >= t.w || y >= t.h) return;
     const i = y * t.w + x;
     if (!t.mat[i] && t.bg[i]! <= BG.EARTH) return;
-    const n = N1[(y & 255) * NT + (x & 255)]!;
-    this.stain[i] = n < 70 ? 1 : n < 170 ? 2 : 3;
-    t.renderDirty[(y >> 6) * t.rw + (x >> 6)] = 1;
+    const n = N1[(y & 255) * NT + (x & 255)]!, v = n < 70 ? 1 : n < 170 ? 2 : 3, k = (y >> 6) * t.rw + (x >> 6);
+    if (this.stain[i] === v) return;
+    this.stain[i] = v;
+    // Una gota no obliga a rehacer el trozo entero: se pinta el píxel. Si está pendiente de rehacer, saldrá entonces.
+    if (!t.renderDirty[k] && t.mat[i] !== M.LADDER) { const g = this.chunks[k]![1]; g.fillStyle = t.mat[i] ? BLOODC[v]! : DRIEDC[v]!; g.fillRect(x & 63, y & 63, 1, 1); } else t.renderDirty[k] = 1;
   }
   /** Color de un material aislado, para escombros y partículas. */
   color(m: number, x: number, y: number, side: number): number { return this.solid(m, x, y, side); }
@@ -140,30 +147,38 @@ export class TerrainPainter {
     this.chunks[k]![1].putImageData(this.img, 0, 0);
   }
 
-  /** Recalcula las columnas de los trozos modificados y repinta debajo si se abren o se cierran al cielo. */
+  /** Recalcula las columnas cambiadas por encima de su primera fila sólida y repinta debajo si se abren o se cierran al cielo. */
   private refreshOpen(): void {
-    const { t, open } = this, { w, h, mat } = t;
-    for (let c = 0; c < t.rw; c++) {
-      let dirty = false, changed = false;
-      for (let r = 0; r < t.rh; r++) if (t.renderDirty[r * t.rw + c]) { dirty = true; break; }
-      if (!dirty) continue;
-      for (let x = c * RCHUNK; x < Math.min(w, (c + 1) * RCHUNK); x++) {
-        let y = 0; while (y < h && (!mat[y * w + x] || LOOSE[mat[y * w + x]!] || mat[y * w + x] === M.LADDER)) y++; // los escombros en caída no tapan el cielo
-        if (open[x] !== y) { if (Math.max(y, open[x]!) > t.ground - 60) changed = true; open[x] = y; }
-      }
-      if (changed) for (let r = Math.floor((t.ground - 60) / RCHUNK); r < t.rh; r++) for (let q = Math.max(0, c - 1); q <= Math.min(t.rw - 1, c + 1); q++) t.renderDirty[r * t.rw + q] = 1;
+    const { t, open } = this, { w, h, mat, colTop } = t, deep = t.ground - 60;
+    for (let x = 0; x < w; x++) {
+      let y = colTop[x]!;
+      if (y === CLEAN) continue;
+      colTop[x] = CLEAN;
+      const was = open[x]!;
+      if (y > was) continue; // el cambio queda por debajo del primer suelo
+      for (let i = y * w + x; y < h; y++, i += w) { const m = mat[i]!; if (m && !LOOSE[m] && m !== M.LADDER) break; } // los escombros en caída no tapan el cielo
+      if (y === was) continue;
+      open[x] = y;
+      const lo = Math.max(deep, Math.min(y, was)), hi = Math.min(h - 1, Math.max(y, was));
+      if (hi < deep) continue;
+      for (let c = Math.max(0, x - 7) >> 6; c <= Math.min(w - 1, x + 7) >> 6; c++) for (let r = lo >> 6; r <= hi >> 6; r++) t.renderDirty[r * t.rw + c] = 1;
     }
   }
 
   draw(g: CanvasRenderingContext2D, cx: number, cy: number, vw: number, vh: number): void {
     const { t } = this;
     this.refreshOpen();
-    const x0 = Math.max(0, cx >> 6), x1 = Math.min(t.rw - 1, (cx + vw) >> 6), y0 = Math.max(0, cy >> 6), y1 = Math.min(t.rh - 1, (cy + vh) >> 6);
-    for (let r = y0; r <= y1; r++) for (let c = x0; c <= x1; c++) {
-      const k = r * t.rw + c;
-      if (t.renderDirty[k]) { t.renderDirty[k] = 0; this.repaint(k); }
-      g.drawImage(this.chunks[k]![0], c * RCHUNK - cx, r * RCHUNK - cy);
+    const x0 = Math.max(0, cx >> 6), x1 = Math.min(t.rw - 1, (cx + vw) >> 6), y0 = Math.max(0, cy >> 6), y1 = Math.min(t.rh - 1, (cy + vh) >> 6), n = (x1 - x0 + 1) * (y1 - y0 + 1);
+    // En un derrumbe cambia media pantalla a la vez: se rehace lo que quepa en unos milisegundos y el resto en los
+    // fotogramas siguientes, por turnos. Lo que nunca se ha pintado no puede esperar.
+    const t0 = performance.now(); const from = this.turn; let late = false;
+    for (let q = 0; q < n; q++) {
+      const o = (from + q) % n, k = (y0 + Math.floor(o / (x1 - x0 + 1))) * t.rw + x0 + (o % (x1 - x0 + 1));
+      if (!t.renderDirty[k] || (late && this.painted[k])) continue;
+      t.renderDirty[k] = 0; this.painted[k] = 1; this.repaint(k); this.turn = o + 1;
+      if (performance.now() - t0 > 4) late = true;
     }
+    for (let r = y0; r <= y1; r++) for (let c = x0; c <= x1; c++) g.drawImage(this.chunks[r * t.rw + c]![0], c * RCHUNK - cx, r * RCHUNK - cy);
   }
 }
 

@@ -84,6 +84,11 @@ export class Audio {
     }
   }
   jet(on: boolean): void { if (on && this.ctx?.state === 'running' && this.gate('jet', 55)) this.hiss(900, 500, 0.12, 0.11, 0, 'bandpass'); }
+  /** Motor del vehículo que se lleva; '' si va a pie. */
+  engine(type: string, v: number): void {
+    if (!type || this.ctx?.state !== 'running') return;
+    if (type === 'helicoptero') { if (this.gate('motor', 85)) this.hiss(420 + v * 60, 120, 0.09, 0.2, 0, 'lowpass'); } else if (type === 'zepelin') { if (this.gate('motor', 130)) this.tone('triangle', 62 + v * 10, 52, 0.16, 0.13); } else if (this.gate('motor', 90)) { this.tone('sawtooth', 58 + v * 22, 46, 0.1, 0.06); if (v > 0.3) this.hiss(1500, 600, 0.08, 0.06, 0, 'bandpass'); }
+  }
   click(): void { this.unlock(); if (this.ctx) this.tone('square', 620, 820, 0.05, 0.07); }
 
   /** Secuenciador: marcha en re menor, 16 pasos por compás. */

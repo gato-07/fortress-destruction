@@ -2,15 +2,14 @@ import type { MatchConfig } from './sim/sim.ts';
 
 export interface RoomConfig { biome: number; forts: [number, number]; size: number; skill: number; gold: number }
 export interface LobbyPlayer { id: number; name: string; team: 0 | 1 }
+/** Avisos en JSON. Las entradas y los turnos van en binario (ver net/wire.ts). */
 export type ClientMsg =
   | { t: 'join'; name: string; v: string }
-  | { t: 'team'; team: 0 | 1 } | { t: 'cfg'; cfg: RoomConfig } | { t: 'start' } | { t: 'again' }
-  | { t: 'in'; b: number; x: number; y: number; c?: number[] } | { t: 'hash'; k: number; h: number };
-/** Entrada compacta de un humano: [botones, x, y, órdenes?]. */
-export type WireInput = [number, number, number, number[]?];
+  | { t: 'team'; team: 0 | 1 } | /** Fortaleza del equipo propio. */ { t: 'fort'; fort: number } | { t: 'cfg'; cfg: RoomConfig } | { t: 'start' } | { t: 'again' }
+  | { t: 'hash'; k: number; h: number };
 export type ServerMsg =
   | { t: 'lobby'; room: string; you: number; host: number; players: LobbyPlayer[]; cfg: RoomConfig }
-  | { t: 'start'; cfg: MatchConfig; slot: number } | { t: 'f'; i: WireInput[]; l?: number[] }
+  | { t: 'start'; cfg: MatchConfig; slot: number }
   | { t: 'desync' } | { t: 'err'; m: string };
 /** El anfitrión marca el paso: 30 turnos por segundo, 2 ticks por turno. */
 export const TURN_MS = 1000 / 30, TICKS_PER_TURN = 2, HASH_EVERY = 600, MAX_PER_TEAM = 4;

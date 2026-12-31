@@ -1,9 +1,10 @@
 import { explode, moduleAt, ragdoll, spawnProj, touchUnit, type Src } from './combat.ts';
-import type { ModuleType } from './fortress.ts';
+import { MACHINE_SIZE, type ModuleType } from './fortress.ts';
 import { FORT, LOOSE, M } from './materials.ts';
 import { atan2, clamp, cos, len, sin } from './math.ts';
-import type { Module, Sim } from './sim.ts';
-import { BTN, CMD_BUILD, MID, UNIT_H, type Input, type Unit } from './unit.ts';
+import { newModule, type Module, type Sim } from './sim.ts';
+import { BTN, CMD_BUILD, CMD_ORDER, MID, UNIT_H, type Input, type Unit } from './unit.ts';
+import { driveVehicle, VEHICLE } from './vehicles.ts';
 import { P, W } from './weapons.ts';
 
 // Construcción: estructuras hechas de terreno (se rompen y se derrumban como todo lo demás)
@@ -28,10 +29,6 @@ function machine(type: ModuleType, name: string, price: number, max: number, des
   list.push({ id, key: type, name, desc, price, kind: 'maquina', w, h, foot: false, cell: () => M.AIR, type, max });
   return id;
 }
-/** [ancho, alto, vida] */
-export const MACHINE_SIZE: Partial<Record<ModuleType, [number, number, number]>> = {
-  canon: [28, 20, 420], mortero_fijo: [20, 14, 320], ametralladora: [20, 16, 340], autotorreta: [14, 16, 240], extractor: [20, 24, 280], trampolin: [24, 6, 130],
-};
 export const B = {
   MURO: add('b_muro', 'Muro de madera', 25, 'Barato y rápido, pero arde.', 8, 32, () => M.WOOD, true),
   HORMIGON: add('b_hormigon', 'Muro de hormigón', 70, 'Aguanta cohetes sueltos.', 12, 40, () => M.CONCRETE, true),
@@ -49,9 +46,12 @@ export const B = {
   TORRETA: machine('autotorreta', 'Torreta automática', 700, 2, 'Dispara sola a quien vea.'),
   EXTRACTOR: machine('extractor', 'Extractor de oro', 400, 2, 'Da oro a todo tu equipo mientras siga en pie.'),
   TRAMPOLIN: machine('trampolin', 'Trampolín', 60, 4, 'Lanza hacia arriba a quien lo pise.'),
+  HELICOPTERO: machine('helicoptero', 'Helicóptero', 4500, 2, 'Rápido, con ametralladora y 8 cohetes. Se rearma y se repara en casa.'),
+  ZEPELIN: machine('zepelin', 'Zepelín bombardero', 6500, 1, 'Lento y muy resistente. Suelta 12 bombas y se rearma en casa.'),
+  TOPO: machine('topo', 'Topo mecánico', 3000, 2, 'Excava túneles varias veces más rápido que el taladro y recoge el oro. No rompe tu fortaleza.'),
   QUITAR: list.length,
 } as const;
-list.push({ id: list.length, key: 'b_quitar', name: 'Desmontar', desc: 'Retira una máquina tuya y recupera la mitad de su precio.', price: 0, kind: 'quitar', w: 8, h: 8, foot: false, cell: () => M.AIR, max: 0 });
+list.push({ id: list.length, key: 'b_quitar', name: 'Desmontar', desc: 'Retira una máquina tuya y recupera la mitad de su precio, menos lo que esté dañada.', price: 0, kind: 'quitar', w: 8, h: 8, foot: false, cell: () => M.AIR, max: 0 });
 export const BUILDS: readonly BuildDef[] = list;
 export const BUILD_RANGE = 130, GRID = 4;
 
@@ -61,6 +61,12 @@ export function encodeBuild(id: number, flip: boolean, x: number, y: number): nu
 export function runBuild(s: Sim, u: Unit, cmd: number): boolean {
   const n = cmd - CMD_BUILD, gy = n % 256, gx = Math.floor(n / 256) % 1024, k = Math.floor(n / 262144);
   return build(s, u, k >> 1, (k & 1) === 1, gx * GRID, gy * GRID);
+}
+
+/** Órdenes a los bots del equipo: tipo, destinatario (0 = todos, 1 + id = uno) y lugar. */
+export const ORDERS = ['Libre', 'Atacar', 'Construir', 'Defender'] as const;
+export function encodeOrder(kind: number, who: number, x: number, y: number): number {
+  return CMD_ORDER + ((kind * 32 + who) * 1024 + clamp(Math.floor(x / GRID), 0, 1023)) * 256 + clamp(Math.floor(y / GRID), 0, 255);
 }
 
 export interface Spot { /** Estructura: esquina superior izquierda. Máquina: centro de la base. */ x: number; y: number; deny: string; cells: number[] }
@@ -77,7 +83,7 @@ export function spot(s: Sim, u: Unit, id: number, flip: boolean, x: number, y: n
   if (len(x - u.x, y - (u.y - MID)) > BUILD_RANGE) say('Demasiado lejos');
   if (d.kind === 'quitar') {
     const m = ownMachine(s, u.team, x, y);
-    if (m < 0) say('Apunta a una máquina tuya'); else { out.x = s.modules[m]!.x; out.y = s.modules[m]!.y; }
+    if (m < 0) say('Apunta a una máquina tuya'); else if (s.units.some((q) => q.seat === m)) say('Hay alguien dentro'); else { out.x = s.modules[m]!.x; out.y = s.modules[m]!.y; }
     return out;
   }
   if (d.kind === 'maquina') {
@@ -92,7 +98,7 @@ export function spot(s: Sim, u: Unit, id: number, flip: boolean, x: number, y: n
       if (t.solid(cx, Y) || t.solid(cx, Y + 3)) floor++;
       for (let j = 1; j <= d.h; j++) { const m = t.get(cx, Y - j); if (!isFree(m) && m !== M.COLUMN) { blocked++; if (FORT[m] || m === M.BEDROCK) say('No cabe'); } }
     }
-    if (floor < d.w * 0.6) say('Necesita suelo');
+    if (floor < d.w * (VEHICLE[d.type!] ? 0.25 : 0.6)) say('Necesita suelo');
     if (blocked > d.w * d.h * 0.3) say('No cabe');
     if (s.modules.some((m) => m.hp > 0 && Math.abs(m.x - X) < (m.w + d.w) / 2 && Y > m.y - m.h && Y - d.h < m.y)) say('Ya hay algo ahí');
     if (u.team === 0 ? X > s.gates[1] - 30 : X < s.gates[0] + 30) say('Territorio enemigo');
@@ -132,14 +138,16 @@ export function build(s: Sim, u: Unit, id: number, flip: boolean, x: number, y: 
   u.buildCd = 10; u.gold -= d.price;
   if (d.kind === 'quitar') {
     const m = s.modules[ownMachine(s, u.team, x, y)]!, q = BUILDS.find((b) => b.type === m.type)!;
-    m.hp = 0; m.gone = true; s.reward(u.id, Math.floor(q.price / 2), m.x, m.y - m.h);
+    const hp = m.hp;
+    m.hp = 0; m.gone = true; s.reward(u.id, Math.floor((q.price / 2) * (hp / m.max)), m.x, m.y - m.h);
     s.emit('build', m.x, m.y - m.h / 2, id, u.id, m.w);
     return true;
   }
   if (d.kind === 'maquina') {
     const [w, h, hp] = MACHINE_SIZE[d.type!]!;
     for (let i = 0; i < w; i++) for (let j = 1; j <= h; j++) { const X = Math.floor(p.x - w / 2) + i, Y = p.y - j; if (t.solid(X, Y)) t.set(X, Y, M.AIR); }
-    const mod: Module = { type: d.type!, team: u.team, x: p.x, y: p.y, w, h, hp, max: hp, vy: 0, aim: u.team === 0 ? -0.6 : -2.54159, cd: 40, hitT: -999, built: true, gone: false, heat: 0 };
+    const mod = newModule(d.type!, u.team, p.x, p.y, w, h, hp, true);
+    mod.aim = u.team === 0 ? -0.6 : -2.54159; mod.cd = VEHICLE[d.type!] ? 10 : 40; mod.owner = u.id;
     // Reaprovecha el hueco de una máquina destruida para que la lista no crezca sin límite.
     const old = s.modules.findIndex((m) => m.built && m.hp <= 0);
     if (old >= 0) { for (const q of s.units) if (q.seat === old) q.seat = -1; s.modules[old] = mod; } else s.modules.push(mod);
@@ -155,7 +163,7 @@ function ownMachine(s: Sim, team: number, x: number, y: number): number {
 }
 
 // ───────────── Manejo de máquinas ─────────────
-export const SEATED: readonly ModuleType[] = ['canon', 'mortero_fijo', 'ametralladora'];
+export const SEATED: readonly ModuleType[] = ['canon', 'mortero_fijo', 'ametralladora', 'helicoptero', 'zepelin', 'topo'];
 /** Gravedad del obús y de la bala humana. */
 export const SEAT_G = 0.13;
 const PIVOT: Partial<Record<ModuleType, number>> = { canon: 12, mortero_fijo: 6, ametralladora: 12 };
@@ -174,17 +182,18 @@ export function muzzle(m: Module, ax: number, ay: number): { x: number; y: numbe
 }
 /** Máquina libre al alcance de la mano, o -1. */
 export function nearSeat(s: Sim, u: Unit): number {
-  let best = -1, bd = 26;
+  let best = -1, bd = 99;
   s.modules.forEach((m, i) => {
-    if (m.hp <= 0 || m.team !== u.team || !SEATED.includes(m.type) || Math.abs(m.y - u.y) > 16 || s.units.some((q) => q.seat === i)) return;
+    if (m.hp <= 0 || m.team !== u.team || !SEATED.includes(m.type) || Math.abs(m.y - u.y) > 20 || s.units.some((q) => q.seat === i)) return;
     const d = Math.abs(m.x - u.x);
-    if (d < bd) { bd = d; best = i; }
+    if (d < bd && d < Math.max(26, m.w / 2 + 6)) { bd = d; best = i; }
   });
   return best;
 }
 
 export function stepSeat(s: Sim, u: Unit, inp: Input): void {
   const m = s.modules[u.seat];
+  if (m && m.hp > 0 && VEHICLE[m.type]) { driveVehicle(s, u, m, inp); return; }
   const use = !!(inp.b & BTN.USE), jump = !!(inp.b & BTN.JUMP);
   if (!m || m.hp <= 0 || (use && !u.useHeld) || (jump && !u.jumpHeld)) { u.seat = -1; u.useHeld = use; u.jumpHeld = true; u.fireHeld = true; return; }
   u.useHeld = use; u.jumpHeld = jump; u.seatT++;

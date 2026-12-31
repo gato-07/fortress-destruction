@@ -1,6 +1,7 @@
 import { Peer, type DataConnection } from 'peerjs';
 import type { ClientMsg, ServerMsg } from '../protocol.ts';
 import { Room, type Link } from './room.ts';
+import { encodeInput, FrameReader, type Frame, type TurnInput } from './wire.ts';
 
 // Juego entre navegadores (WebRTC). El servicio público de PeerJS solo presenta a los jugadores
 // a partir del código de sala; la partida viaja directamente entre anfitrión y clientes.
@@ -22,8 +23,8 @@ function dropDead(c: DataConnection): void {
 }
 
 export class Net {
-  private peer: Peer | null = null; private room: Room | null = null; private out: ((json: string) => void) | null = null; private timer = 0;
-  onMsg: (m: ServerMsg) => void = () => {}; onClose: (why: string) => void = () => {};
+  private peer: Peer | null = null; private room: Room | null = null; private out: ((data: string | ArrayBuffer) => void) | null = null; private reader = new FrameReader(0); private last: TurnInput | null = null; private timer = 0;
+  onMsg: (m: ServerMsg) => void = () => {}; onFrame: (f: Frame) => void = () => {}; onClose: (why: string) => void = () => {};
 
   constructor() { addEventListener('pagehide', () => this.close()); } // avisa al resto sin esperar a que caduque la conexión
 
@@ -36,7 +37,7 @@ export class Net {
       if (!live() || this.room) return; // también salta al reconectar
       clearTimeout(this.timer);
       const room = this.room = new Room(code, __VERSION__, workerTimer);
-      const me = room.attach({ send: (s) => queueMicrotask(() => { if (live()) this.onMsg(JSON.parse(s) as ServerMsg); }), close: () => {}, backlog: () => 0 });
+      const me = room.attach({ send: (s) => queueMicrotask(() => { if (live()) this.take(s); }), close: () => {}, backlog: () => 0 });
       this.out = (s) => me.receive(s);
       this.send({ t: 'join', name, v: __VERSION__ });
     });
@@ -62,12 +63,24 @@ export class Net {
       const c = peer.connect(PREFIX + code.toUpperCase(), { reliable: true, serialization: 'raw' });
       this.out = (s) => { if (c.open) void c.send(s); };
       c.on('open', () => { if (!live()) return; joined = true; dropDead(c); clearTimeout(this.timer); this.send({ t: 'join', name, v: __VERSION__ }); });
-      c.on('data', (d) => { if (live()) this.onMsg(JSON.parse(String(d)) as ServerMsg); });
+      c.on('data', (d) => { if (live()) this.take(d); });
       c.on('close', () => { if (live()) this.fail(joined ? 'Se perdió la conexión con el anfitrión' : 'No se pudo conectar con el anfitrión'); });
     });
     peer.on('error', (e) => { if (live() && !joined) this.fail(e.type === 'peer-unavailable' ? 'No existe ninguna sala con ese código' : e.type === 'browser-incompatible' ? 'Este navegador no admite conexiones directas (WebRTC)' : NO_SIGNAL); });
   }
 
+  private take(d: unknown): void {
+    if (d instanceof ArrayBuffer) { this.onFrame(this.reader.read(d)); return; }
+    const m = JSON.parse(String(d)) as ServerMsg;
+    if (m.t === 'start') { this.reader = new FrameReader(m.cfg.players.filter((p) => !p.bot).length); this.last = null; }
+    this.onMsg(m);
+  }
+  /** Manda la entrada del jugador solo si ha cambiado: el anfitrión repite la última. */
+  input(i: TurnInput): void {
+    const p = this.last;
+    if (p && !i.c?.length && p.b === i.b && p.x === i.x && p.y === i.y) return;
+    this.last = i; this.out?.(encodeInput(i));
+  }
   send(m: ClientMsg): void { this.out?.(JSON.stringify(m)); }
   close(): void { clearTimeout(this.timer); const { peer, room } = this; this.peer = this.room = this.out = null; room?.close(); peer?.destroy(); }
   private patience(why: string): void { clearTimeout(this.timer); this.timer = window.setTimeout(() => this.fail(why), PATIENCE); }

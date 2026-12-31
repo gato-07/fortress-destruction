@@ -11,7 +11,7 @@ export class LightMap {
   add(x: number, y: number, r: number, c: string, k = 1, halo = 0): void { this.lights.push({ x, y, r, c, k, halo }); }
 
   /** `open[x]` es la primera fila sólida de cada columna: por encima hay cielo abierto. */
-  draw(g: CanvasRenderingContext2D, cx: number, cy: number, vw: number, vh: number, open: Int16Array): void {
+  draw(g: CanvasRenderingContext2D, cx: number, cy: number, vw: number, vh: number, open: Int16Array, halos = true): void {
     const w = Math.ceil(vw / Q) + 2, h = Math.ceil(vh / Q) + 2, n = open.length;
     if (!this.cv || this.cv.width !== w || this.cv.height !== h) { [this.cv, this.g] = canvas(w, h); this.img = this.g.createImageData(w, h); this.buf = new Uint32Array(this.img.data.buffer); }
     const ox = Math.floor(cx / Q) * Q, oy = Math.floor(cy / Q) * Q;
@@ -37,7 +37,7 @@ export class LightMap {
     g.drawImage(this.cv, ox - cx - Q / 2, oy - cy - Q / 2, w * Q, h * Q);
     g.imageSmoothingEnabled = false; g.globalCompositeOperation = 'lighter';
     for (const l of this.lights) {
-      if (!l.halo || l.x < cx - l.r || l.y < cy - l.r || l.x > cx + vw + l.r || l.y > cy + vh + l.r) continue;
+      if (!halos || !l.halo || l.x < cx - l.r || l.y < cy - l.r || l.x > cx + vw + l.r || l.y > cy + vh + l.r) continue;
       const r = Math.round(l.r * 0.6);
       g.globalAlpha = Math.min(1, l.halo); g.drawImage(glow(l.c), Math.round(l.x - cx) - r, Math.round(l.y - cy) - r, r * 2, r * 2);
     }

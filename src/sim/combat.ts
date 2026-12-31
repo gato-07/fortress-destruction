@@ -3,6 +3,7 @@ import { BURN, HP, LOOSE, M, SOIL } from './materials.ts';
 import { atan2, clamp, cos, hash2, len, PI, sin, TAU } from './math.ts';
 import type { Sim } from './sim.ts';
 import { GUN, MID, pose, UNIT_H, type Unit } from './unit.ts';
+import { ejectAll, riding, VEHICLE } from './vehicles.ts';
 import { P, W, WEAPONS } from './weapons.ts';
 
 /** Quién causa un daño. owner = -1 para torretas, meteoritos y accidentes. */
@@ -65,6 +66,7 @@ function severAlive(s: Sim, u: Unit, limb: number, ix: number, iy: number): void
 /** Aplica daño a un jugador. zone = máscara de extremidad, o 0 para explosiones (zona al azar). */
 export function hurt(s: Sim, u: Unit, dmg: number, kx: number, ky: number, zone: number, src: Src): void {
   if (!u.alive || u.protect > 0 || dmg <= 0) return;
+  if (riding(s, u)) { hurtModule(s, u.seat, dmg, src); return; }
   dmg *= 0.7; // ajuste global: que dé tiempo a asediar
   if (zone === LIMB.HEAD) {
     if (u.helmet) { u.helmet = false; if (u.body) u.body.helmet = false; dmg *= 0.35; zone = LIMB.TORSO; s.emit('helmet', u.x, u.y - UNIT_H); } else dmg *= 2.2;
@@ -138,9 +140,11 @@ export function hurtModule(s: Sim, i: number, dmg: number, src: Src): void {
   if (src.owner >= 0) { s.addGold(src.owner, dmg * 0.22); s.units[src.owner]!.demolition += dmg; }
   if (m.hp > 0) return;
   s.emit('module', m.x, m.y - m.h / 2, i, src.owner);
-  s.reward(src.owner, m.built ? 80 : m.type === 'torreta' ? 150 : 350, m.x, m.y - m.h);
+  const ride = VEHICLE[m.type] !== undefined;
+  if (ride) ejectAll(s, i, src);
+  s.reward(src.owner, ride ? 400 : m.built ? 80 : m.type === 'torreta' ? 150 : 350, m.x, m.y - m.h);
   if (m.type === 'boveda') for (const u of s.units) if (u.team !== m.team) s.addGold(u.id, 250);
-  explode(s, m.x, m.y - m.h / 2, m.type === 'nucleo' ? 70 : m.built ? 14 : 20, 90, 40, { owner: -1, team: -1, w: src.w, sever: 1.5 }, m.type === 'nucleo' ? 2 : 1);
+  explode(s, m.x, m.y - m.h / 2, m.type === 'nucleo' ? 70 : ride ? 30 : m.built ? 14 : 20, 90, 40, { owner: -1, team: -1, w: src.w, sever: 1.5 }, m.type === 'nucleo' ? 2 : 1);
 }
 
 export function explode(s: Sim, x: number, y: number, r: number, power: number, dmg: number, src: Src, kind = 1): void {
@@ -149,7 +153,7 @@ export function explode(s: Sim, x: number, y: number, r: number, power: number, 
   s.emit('boom', x, y, r, kind);
   const R = r * 1.5 + 8;
   for (const u of s.units) {
-    if (!u.alive || (src.team === u.team && src.owner !== u.id)) continue;
+    if (!u.alive || riding(s, u) || (src.team === u.team && src.owner !== u.id)) continue;
     const dx = u.x - x, dy = u.y - MID - y, d = len(dx, dy);
     if (d > R) continue;
     const f = 1 - d / R, k = (3 + r * 0.12) * (0.4 + f), n = d + 0.5;
@@ -178,7 +182,7 @@ function zoneAt(s: Sim, u: Unit, y: number): number {
 }
 /** Devuelve la zona alcanzada, o 0 si el punto no toca al jugador. */
 export function touchUnit(s: Sim, u: Unit, x: number, y: number, pad = 0): number {
-  if (!u.alive) return 0;
+  if (!u.alive || riding(s, u)) return 0; // dentro de un vehículo, el blanco es el vehículo
   if (u.body) {
     const b = u.body;
     for (const [a, c, , m] of STICKS) {
@@ -523,7 +527,7 @@ function stepPierce(s: Sim, p: Projectile): void {
 function stepHole(s: Sim, p: Projectile): void {
   const R = 95, k = p.ttl < 20 ? 1.5 : 1, eat = Math.min(44, 8 + (170 - p.ttl) * 0.3);
   for (const u of s.units) {
-    if (!u.alive || (u.team === p.src.team && u.id !== p.src.owner)) continue;
+    if (!u.alive || riding(s, u) || (u.team === p.src.team && u.id !== p.src.owner)) continue;
     const dx = p.x - u.x, dy = p.y - (u.y - MID), d = len(dx, dy) + 1;
     if (d > R) continue;
     const f = (1 - d / R) * 0.7 * k;
@@ -571,7 +575,7 @@ export function stepChunks(s: Sim): void {
     if (v > 2) {
       const r = Math.sqrt(c.n) * 0.6 + 3;
       for (const u of s.units) {
-        if (!u.alive || c.hurt.includes(u.id) || Math.abs(u.x - c.x) > r + 4 || c.y < u.y - UNIT_H - 2 - r || c.y > u.y + r) continue;
+        if (!u.alive || riding(s, u) || c.hurt.includes(u.id) || Math.abs(u.x - c.x) > r + 4 || c.y < u.y - UNIT_H - 2 - r || c.y > u.y + r) continue;
         c.hurt.push(u.id);
         hurt(s, u, clamp(c.n * v * 0.022, 4, 85), c.vx * 0.6, c.vy * 0.5, 0, c.src);
       }

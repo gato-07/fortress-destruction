@@ -5,8 +5,8 @@ import type { BotBrain } from './bots.ts';
 export const BTN = { LEFT: 1, RIGHT: 2, JUMP: 4, DOWN: 8, FIRE: 16, DIG: 32, RELOAD: 64, GRENADE: 128, DETONATE: 256, RAGDOLL: 512, USE: 1024 } as const;
 /** Órdenes puntuales: comprar = 1000 + arma, seleccionar = 2000 + ranura. */
 export const CMD_BUY = 1000, CMD_SELECT = 2000;
-/** Construir viaja con su posición dentro de la orden (ver encodeBuild): así cae justo donde se vio la silueta. */
-export const CMD_BUILD = 10000, CMD_MAX = CMD_BUILD + 16777216;
+/** Construir y mandar a los bots viajan con su posición dentro de la orden (ver encodeBuild y encodeOrder). */
+export const CMD_BUILD = 10000, CMD_ORDER = 20000000, CMD_MAX = CMD_ORDER + 33554431;
 export interface Input { b: number; x: number; y: number; c?: number[] }
 /** rl: ticks que faltan para recargar. Un arma enfundada sigue recargando a media velocidad. */
 export interface Item { id: number; ammo: number; rl: number; /** Munición de reserva; solo la llevan las armas especiales (Weapon.stock). */ res?: number }

@@ -28,6 +28,8 @@ export class Terrain {
   blue: Uint8Array;
   readonly rw: number; readonly rh: number;
   readonly renderDirty: Uint8Array;
+  /** Fila más alta modificada en cada columna desde la última vez que se pintó. Solo la usa el cliente. */
+  readonly colTop: Int16Array;
   private readonly aw: number; private readonly ah: number;
   private active: Uint8Array; private nextActive: Uint8Array;
   private readonly bw: number; private readonly bh: number;
@@ -35,7 +37,11 @@ export class Terrain {
   /** Contacto de cada bloque con el de arriba y el de la izquierda, recalculado solo al cambiar. */
   private readonly bUp: Uint8Array; private readonly bLeft: Uint8Array;
   private readonly dist: Int16Array;
-  private readonly bgDist: Uint8Array;
+  private readonly bgDist: Uint8Array; private readonly bg32: Uint32Array;
+  /** Resistencia al peso de cada bloque, y cola reutilizable para recorrerlos. */
+  private readonly bCap: Float32Array; private readonly queue: Int32Array; private readonly mark: Uint8Array;
+  /** Bloques modificados desde el último cálculo (los que tienen bDirty). */
+  private readonly dirty: Int32Array; private dirtyN = 0;
   /** Árbol de apoyos: de qué bloque cuelga cada uno, en orden de visita, y peso que soporta. */
   private readonly parent: Int32Array; private readonly order: Int32Array; private readonly load: Float32Array;
   /** Bloque de fortaleza más forzado en el último cálculo (1 = al límite). */
@@ -53,6 +59,7 @@ export class Terrain {
     this.w = w; this.h = h; this.ground = ground;
     const n = w * h;
     this.mat = new Uint8Array(n); this.hp = new Uint8Array(n); this.bg = new Uint8Array(n); this.blue = new Uint8Array(n);
+    this.bg32 = new Uint32Array(this.bg.buffer);
     this.rw = Math.ceil(w / RCHUNK); this.rh = Math.ceil(h / RCHUNK);
     this.renderDirty = new Uint8Array(this.rw * this.rh).fill(1);
     this.aw = Math.ceil(w / ACH); this.ah = Math.ceil(h / ACH);
@@ -60,8 +67,10 @@ export class Terrain {
     this.bw = Math.ceil(w / BLOCK); this.bh = Math.ceil(h / BLOCK);
     const b = this.bw * this.bh;
     this.bCount = new Uint8Array(b); this.bCost = new Uint8Array(b); this.bDirty = new Uint8Array(b).fill(1);
+    this.dirty = Int32Array.from({ length: b }, (_, i) => i); this.dirtyN = b;
     this.bNat = new Uint8Array(b); this.bLad = new Uint8Array(b); this.bUp = new Uint8Array(b); this.bLeft = new Uint8Array(b);
     this.dist = new Int16Array(b); this.bgDist = new Uint8Array(b);
+    this.bCap = new Float32Array(b); this.queue = new Int32Array(b); this.mark = new Uint8Array(b); this.colTop = new Int16Array(w);
     this.parent = new Int32Array(b); this.order = new Int32Array(b); this.load = new Float32Array(b);
   }
 
@@ -88,6 +97,7 @@ export class Terrain {
   private touch(x: number, y: number): void {
     const { w, h } = this;
     this.rev++;
+    if (y < this.colTop[x]!) this.colTop[x] = y;
     // El borde iluminado depende de los vecinos: marcar también los trozos contiguos.
     const c0 = Math.max(0, x - 2) >> 6, c1 = Math.min(w - 1, x + 3) >> 6;
     const r0 = Math.max(0, y - 2) >> 6, r1 = Math.min(h - 1, y + 6) >> 6; // las sombras bajan unos píxeles
@@ -105,11 +115,13 @@ export class Terrain {
     this.mat[i] = m; this.hp[i] = HP[m]!;
     this.touch(x, y);
     if (!LOOSE[old] || !LOOSE[m]) {
-      this.bDirty[(y >> 2) * this.bw + (x >> 2)] = 1;
+      this.stale((y >> 2) * this.bw + (x >> 2));
       this.supportDirty = true;
       if (y < this.ground && LOADCAP[old]) this.facade = true;
     }
   }
+
+  private stale(b: number): void { if (!this.bDirty[b]) { this.bDirty[b] = 1; this.dirty[this.dirtyN++] = b; } }
 
   /** Daña un píxel; devuelve el material destruido o 0. */
   hit(x: number, y: number, dmg: number): number {
@@ -203,20 +215,20 @@ export class Terrain {
 
   private refreshBlocks(): void {
     const { bw, bh, w, h, mat } = this;
-    for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
-      const b = by * bw + bx;
-      if (!this.bDirty[b]) continue;
+    for (let k = 0; k < this.dirtyN; k++) {
+      const b = this.dirty[k]!, bx = b % bw, by = (b / bw) | 0;
       this.bDirty[b] = 0;
-      let n = 0, c = 0, nat = 0, lad = 0;
+      let n = 0, c = 0, nat = 0, lad = 0, cap = 0;
       for (let y = by * BLOCK; y < Math.min(h, by * BLOCK + BLOCK); y++) for (let x = bx * BLOCK; x < Math.min(w, bx * BLOCK + BLOCK); x++) {
         const m = mat[y * w + x]!;
-        if (m !== M.AIR && !LOOSE[m]) { n++; c += COST[m]!; nat += SOIL[m]!; if (m === M.LADDER) lad++; }
+        if (m !== M.AIR && !LOOSE[m]) { n++; cap += LOADCAP[m]!; c += COST[m]!; nat += SOIL[m]!; if (m === M.LADDER) lad++; }
       }
-      this.bCount[b] = n; this.bNat[b] = nat * 2 > n ? 1 : 0; this.bLad[b] = lad * 2 > n ? 1 : 0; this.bCost[b] = n ? Math.max(1, Math.round(c / n)) : 0;
+      this.bCap[b] = cap; this.bCount[b] = n; this.bNat[b] = nat * 2 > n ? 1 : 0; this.bLad[b] = lad * 2 > n ? 1 : 0; this.bCost[b] = n ? Math.max(1, Math.round(c / n)) : 0;
       this.touchUp(bx, by); this.touchLeft(bx, by);
       if (by + 1 < bh) this.touchUp(bx, by + 1);
       if (bx + 1 < bw) this.touchLeft(bx + 1, by);
     }
+    this.dirtyN = 0;
   }
   private struct(x: number, y: number): boolean {
     const m = this.mat[y * this.w + x]!;
@@ -249,7 +261,21 @@ export class Terrain {
     this.refreshBlocks();
     const { bw, bh, bCount, dist, buckets } = this;
     this.seen = 0; dist.fill(INF); this.parent.fill(-1);
-    for (let bx = 0; bx < bw; bx++) { const b = (bh - 1) * bw + bx; if (bCount[b]) { dist[b] = 0; buckets[0]!.push(b); } }
+    // Lo que sube en vertical desde la roca madre no gasta nada: se resuelve por columnas, que es casi todo el mapa.
+    const { bLad, bUp, bLeft, bCost, parent, order } = this;
+    let n = 0;
+    for (let b = (bh - 1) * bw; b < bh * bw; b++) if (bCount[b]) { dist[b] = 0; order[n++] = b; }
+    for (let b = (bh - 1) * bw - 1; b >= 0; b--) {
+      const q = b + bw;
+      if (dist[q] === 0 && bCount[b] && bUp[q] && bCount[q]! >= 3 && (!bLad[q] || bLad[b])) { dist[b] = 0; parent[b] = q; order[n++] = b; }
+    }
+    this.seen = n;
+    for (let k = 0; k < n; k++) {
+      const b = order[k]!;
+      if (bCount[b]! < 3) continue;
+      if (dist[b - 1] && b % bw && bLeft[b] && bCost[b - 1]! < dist[b - 1]! && bCount[b - 1] && (!bLad[b] || bLad[b - 1])) { const c = dist[b - 1] = bCost[b - 1]!; parent[b - 1] = b; buckets[c]!.push(b - 1); }
+      if (dist[b + 1] && (b + 1) % bw && bLeft[b + 1] && bCost[b + 1]! < dist[b + 1]! && bCount[b + 1] && (!bLad[b] || bLad[b + 1])) { const c = dist[b + 1] = bCost[b + 1]!; parent[b + 1] = b; buckets[c]!.push(b + 1); }
+    }
     this.propagate();
     for (let k = 0; k < 4 && this.arch(); k++) this.propagate();
     this.crush(this.seen);
@@ -284,10 +310,10 @@ export class Terrain {
    */
   private arch(): boolean {
     const { bw, bh, bCount, bNat, dist, buckets } = this;
-    const mark = new Uint8Array(dist.length);
+    const mark = this.mark; mark.fill(0);
     let any = false;
     for (let s = dist.length - 1; s >= 0; s--) {
-      if (mark[s] || !bNat[s] || !bCount[s] || dist[s] !== INF) continue;
+      if (dist[s] !== INF || !bNat[s] || !bCount[s] || mark[s]) continue;
       const comp = [s]; mark[s] = 1;
       let bottoms = 0, held = 0;
       for (let k = 0; k < comp.length; k++) {
@@ -317,12 +343,11 @@ export class Terrain {
     load.fill(0); this.stress = 0;
     const broken: number[] = [];
     for (let k = seen - 1; k >= 0; k--) {
-      const b = order[k]!, x = (b % bw) * BLOCK, y = ((b / bw) | 0) * BLOCK;
+      const b = order[k]!, y = ((b / bw) | 0) * BLOCK;
       // Lo enterrado ya está contenido por la tierra: solo cuenta la obra en superficie.
       if (y >= this.ground) continue;
       load[b]! += bCount[b]! / 16;
-      let cap = 0;
-      for (let j = y; j < y + BLOCK; j++) for (let i = x; i < x + BLOCK; i++) cap += LOADCAP[mat[j * w + i]!]!;
+      const cap = this.bCap[b]!;
       if (cap > 0) {
         const s = load[b]! / cap;
         if (s > this.stress) this.stress = s;
@@ -339,7 +364,7 @@ export class Terrain {
   }
 
   private detach(): Piece[] {
-    const { bw, bh, bCount, dist, w, mat } = this;
+    const { bw, bCount, dist, w, mat } = this;
     const groups = new Map<number, number[]>();
     const G = 9; // tamaño medio de trozo, en bloques: grande, para que se reconozca lo que cae
     for (let b = 0; b < dist.length; b++) {
@@ -368,37 +393,45 @@ export class Terrain {
         for (let y = oy; y < oy + BLOCK; y++) for (let x = ox; x < ox + BLOCK; x++) {
           const m = mat[y * w + x]!;
           if (m === M.AIR || LOOSE[m]) continue;
+          if (y < this.ground && LOADCAP[m]) this.facade = true; // sus paredes de fondo también se quedan sin apoyo
           p.cells[(y - p.y) * p.w + x - p.x] = m; p.n++;
-          this.set(x, y, M.AIR);
+          mat[y * w + x] = M.AIR; this.hp[y * w + x] = 0;
         }
+        // Se vacía el bloque entero: basta con avisar en sus esquinas y en la fila de arriba.
+        for (let x = ox; x < ox + BLOCK; x++) this.touch(x, oy);
+        this.touch(ox, oy + BLOCK - 1); this.touch(ox + BLOCK - 1, oy + BLOCK - 1);
+        this.stale(b);
       }
       if (p.n) out.push(p);
     }
-    if (this.facade) { this.facade = false; this.collapseBackground(bh); }
+    if (this.facade) { this.facade = false; this.collapseBackground(); }
     this.supportDirty = this.crushed > 0; // si algo reventó, el derrumbe sigue en la próxima pasada
     return out;
   }
 
   /** Las paredes de fondo sin estructura cercana también desaparecen. */
-  private collapseBackground(bh: number): void {
+  private collapseBackground(): void {
     const { bw, w, bg, bgDist, dist } = this;
     const gy = Math.floor(this.ground / BLOCK);
     const has = (b: number): boolean => bg[((b / bw) | 0) * BLOCK * w + (b % bw) * BLOCK + w + 1]! > BG.EARTH;
     bgDist.fill(255);
-    let q: number[] = [];
-    for (let b = 0; b < bw * Math.min(bh, gy + 1); b++) if (dist[b] !== INF) { bgDist[b] = 0; q.push(b); }
-    for (let d = 1; d <= 18 && q.length; d++) {
-      const nq: number[] = [];
-      for (const b of q) {
-        const bx = b % bw;
-        for (const n of [bx > 0 ? b - 1 : -1, bx < bw - 1 ? b + 1 : -1, b - bw, b + bw]) {
-          if (n < 0 || n >= bw * gy || bgDist[n] !== 255 || !has(n)) continue;
-          bgDist[n] = d; nq.push(n);
-        }
-      }
-      q = nq;
+    // Solo interesan las paredes que ya no tienen obra encima: se mide a cuántos pasos queda la más cercana.
+    const list = this.order, q = this.queue, lim = bw * gy;
+    let k = 0, n = 0;
+    for (let b = 0; b < lim; b++) {
+      if (dist[b] !== INF) continue;
+      const o = (((b / bw) | 0) * BLOCK * w + (b % bw) * BLOCK) >> 2, row = w >> 2;
+      if (this.bg32[o]! | this.bg32[o + row]! | this.bg32[o + row * 2]! | this.bg32[o + row * 3]!) list[k++] = b; // queda algo de pared en el bloque
     }
-    for (let b = 0; b < bw * gy; b++) {
+    const next = (b: number, dir: number): number => (dir === 0 ? (b % bw ? b - 1 : -1) : dir === 1 ? (b % bw < bw - 1 ? b + 1 : -1) : dir === 2 ? b - bw : b + bw);
+    for (let i = 0; i < k; i++) if (has(list[i]!)) for (let dir = 0; dir < 4; dir++) { const m = next(list[i]!, dir); if (m >= 0 && dist[m] !== INF) { bgDist[list[i]!] = 1; q[n++] = list[i]!; break; } }
+    for (let i = 0; i < n; i++) {
+      const b = q[i]!, d = bgDist[b]! + 1;
+      if (d > 18) break; // la cola sale ordenada por distancia
+      for (let dir = 0; dir < 4; dir++) { const m = next(b, dir); if (m >= 0 && m < lim && bgDist[m] === 255 && dist[m] === INF && has(m)) { bgDist[m] = d; q[n++] = m; } }
+    }
+    for (let i = 0; i < k; i++) {
+      const b = list[i]!;
       if (bgDist[b] !== 255) continue;
       const ox = (b % bw) * BLOCK, oy = ((b / bw) | 0) * BLOCK;
       for (let y = oy; y < oy + BLOCK; y++) for (let x = ox; x < ox + BLOCK; x++) {

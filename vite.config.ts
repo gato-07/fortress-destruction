@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 
 // Dos navegadores solo simulan lo mismo si comparten simulación y protocolo: la sala rechaza otras huellas.
 const hash = createHash('sha256');
-for (const f of [...readdirSync('src/sim').sort().map((n) => `src/sim/${n}`), 'src/protocol.ts', 'src/net/room.ts']) hash.update(readFileSync(f, 'utf8').replaceAll('\r', ''));
+for (const f of [...readdirSync('src/sim').sort().map((n) => `src/sim/${n}`), 'src/protocol.ts', 'src/net/room.ts', 'src/net/wire.ts']) hash.update(readFileSync(f, 'utf8').replaceAll('\r', ''));
 
 export default defineConfig({
   base: './',

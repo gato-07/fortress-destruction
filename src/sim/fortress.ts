@@ -2,7 +2,12 @@ import { BG, M } from './materials.ts';
 import type { Terrain } from './terrain.ts';
 
 /** Las cinco primeras vienen con la fortaleza; el resto las construyen los jugadores (ver build.ts). */
-export type ModuleType = 'nucleo' | 'generador' | 'boveda' | 'cuartel' | 'torreta' | 'canon' | 'mortero_fijo' | 'ametralladora' | 'autotorreta' | 'extractor' | 'trampolin';
+export type ModuleType = 'nucleo' | 'generador' | 'boveda' | 'cuartel' | 'torreta' | 'canon' | 'mortero_fijo' | 'ametralladora' | 'autotorreta' | 'extractor' | 'trampolin' | 'helicoptero' | 'zepelin' | 'topo';
+/** [ancho, alto, vida] de lo que se construye. */
+export const MACHINE_SIZE: Partial<Record<ModuleType, [number, number, number]>> = {
+  canon: [28, 20, 420], mortero_fijo: [20, 14, 320], ametralladora: [20, 16, 340], autotorreta: [14, 16, 240], extractor: [20, 24, 280], trampolin: [24, 6, 130],
+  helicoptero: [44, 24, 900], zepelin: [76, 38, 1800], topo: [28, 24, 1400],
+};
 export interface ModuleSpot { type: ModuleType; x: number; y: number }
 /** Adorno que solo dibuja el cliente. */
 export interface Decor { type: 'antorcha' | 'lampara' | 'estandarte' | 'bandera'; x: number; y: number }

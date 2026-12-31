@@ -60,6 +60,9 @@ const ART: Record<string, string[]> = {
   autotorreta: ['..kkkkk......', '.kGrRGkkkkkk.', '.kGGGGGgGwwk.', '.kggggkkkkkk.', '..kkkk.......', '..kGgk.......', '.kGkkgk......', 'kGk..kgk.....'],
   extractor: ['....kk....', '...kGGk...', '...kyyk...', '..kG..Gk..', '..kgkkgk..', '.kG.kk.Gk.', '.kgkGGkgk.', 'kG..kk..Gk', 'kyyykkyyyk', 'kkkkkkkkkk'],
   trampolin: ['kkkkkkkkkkkk', 'krRwrRwrRwrk', 'kkkkkkkkkkkk', '.kGk....kGk.', '..kGk..kGk..', '.kkkkkkkkkk.'],
+  helicoptero: ['.kkkkkkkkkkkkk.', '.......kk......', 'kk...kkkkkkk...', 'kRkkkrRRRkcCk..', 'krrrrrrrrkccCk.', 'kkkkkrrrrrkkkk.', '....kxxxxxxxk..', '.....kkkkkkk...', '....k...k......', '...kkkkkkkkkk..'],
+  zepelin: ['.....kkkkkkkk...', 'kk.kkRRRRRRRRkk.', 'krkrrrrrrrrrrrrk', 'krrrrrkyykrrrrrk', 'krrrrrkyykrrrrrk', 'krkrrrrrrrrrrrrk', 'kk.kkxxxxxxxxkk.', '.....kkkkkkkk...', '.....kBYBYBk....', '.....kkkkkkk....'],
+  topo: ['..kkkkkk......', '.kRkkkkRk.....', 'krrkcCckrkk...', 'krrkcCckrkGk..', 'kyyyyyyyykwGkk', 'krrrrrrrrkGwGk', 'kkkkkkkkkkwkk.', 'kGkGkGkGkkk...', '.kkkkkkkk.....'],
   b_quitar: ['..kkk.....', '.kGGwk....', '.kGkGk....', '.kGGGbk...', '..kkkBbk..', '....kBBbk.', '.....kBBbk', '......kBbk', '.......kk.'],
   cabeza0: ['.bbbbb.', 'bbbbbbb', '1111111', 'bssksk.', 'bssssss', '.sSSSs.', '..ss...'],
   cabeza1: ['.kkkkk.', 'kkkkkkk', '1111111', 'kssksk.', 'kssssss', '.sSSSs.', '..ss...'],
@@ -77,15 +80,25 @@ export function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderin
   const g = c.getContext('2d')!; g.imageSmoothingEnabled = false;
   return [c, g];
 }
+/** Píxeles de un sprite; se generan aquí para no tener que leerlos de un canvas. */
+const raws = new Map<string, ImageData>();
+function raw(key: string, team: number): ImageData {
+  const k = key + team, hit = raws.get(k);
+  if (hit) return hit;
+  const art = ART[key]!, img = new ImageData(Math.max(...art.map((r) => r.length)), art.length), b = new Uint32Array(img.data.buffer);
+  art.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch === '.') return;
+    const n = parseInt((ch === '1' ? TEAM[team]!.main : ch === '2' ? TEAM[team]!.dark : PAL[ch]!).slice(1), 16);
+    b[y * img.width + x] = 255 << 24 | (n & 255) << 16 | (n & 0xff00) | n >> 16;
+  }));
+  raws.set(k, img);
+  return img;
+}
 export function sprite(key: string, team = 0): HTMLCanvasElement {
   const k = key + team, hit = cache.get(k);
   if (hit) return hit;
-  const art = ART[key]!, w = Math.max(...art.map((r) => r.length)), [c, g] = canvas(w, art.length);
-  art.forEach((row, y) => [...row].forEach((ch, x) => {
-    if (ch === '.') return;
-    g.fillStyle = ch === '1' ? TEAM[team]!.main : ch === '2' ? TEAM[team]!.dark : PAL[ch]!;
-    g.fillRect(x, y, 1, 1);
-  }));
+  const img = raw(key, team), [c, g] = canvas(img.width, img.height);
+  g.putImageData(img, 0, 0);
   cache.set(k, c);
   return c;
 }
@@ -95,14 +108,13 @@ export function drawRot(g: CanvasRenderingContext2D, key: string, team: number, 
   const n = ((Math.round((a / (Math.PI * 2)) * STEPS) % STEPS) + STEPS) % STEPS, k = `${key}${team}|${n}|${flip ? 1 : 0}|${px},${py}|${z}`;
   let c = cache.get(k);
   if (!c) {
-    const s = sprite(key, team), R = Math.ceil(Math.hypot(Math.max(px, s.width - px), Math.max(py, s.height - py)) * z) + 1;
-    const src = s.getContext('2d')!.getImageData(0, 0, s.width, s.height), [out, og] = canvas(R * 2, R * 2), dst = og.createImageData(R * 2, R * 2);
+    const s = raw(key, team), R = Math.ceil(Math.hypot(Math.max(px, s.width - px), Math.max(py, s.height - py)) * z) + 1;
+    const [out, og] = canvas(R * 2, R * 2), dst = og.createImageData(R * 2, R * 2), from = new Uint32Array(s.data.buffer), to = new Uint32Array(dst.data.buffer);
     const an = (n / STEPS) * Math.PI * 2, co = Math.cos(an), si = Math.sin(an);
     for (let j = 0; j < R * 2; j++) for (let i = 0; i < R * 2; i++) {
       const dx = (i + 0.5 - R) / z, dy = (j + 0.5 - R) / z, u = Math.floor(dx * co + dy * si + px), v0 = -dx * si + dy * co, v = Math.floor((flip ? -v0 : v0) + py);
       if (u < 0 || v < 0 || u >= s.width || v >= s.height) continue;
-      const o = (v * s.width + u) * 4, d = (j * R * 2 + i) * 4;
-      for (let q = 0; q < 4; q++) dst.data[d + q] = src.data[o + q]!;
+      to[j * R * 2 + i] = from[v * s.width + u]!;
     }
     og.putImageData(dst, 0, 0);
     cache.set(k, c = out);
@@ -132,9 +144,16 @@ const F: Record<string, string> = {
   S: '74717', T: '72222', U: '55557', V: '55552', W: '55775', X: '55255', Y: '55222', Z: '71247', '+': '02720', '-': '00700', '!': '22202', '.': '00002', '%': '51245', '*': '05250', ':': '02020',
 };
 F.A = '25755'; F.B = '65656';
+const labels = new Map<string, HTMLCanvasElement>();
 export function text(g: CanvasRenderingContext2D, str: string, x: number, y: number, color: string, center = true): void {
-  const s = str.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const x0 = Math.round(center ? x - (s.length * 4 - 1) / 2 : x), y0 = Math.round(y);
+  const key = color + str;
+  let c = labels.get(key);
+  if (!c) { if (labels.size > 500) labels.clear(); labels.set(key, c = render(str, color)); }
+  g.drawImage(c, Math.round(center ? x - (c.width - 3) / 2 : x) - 1, Math.round(y) - 1);
+}
+/** Rótulo con borde, con un píxel de margen. */
+function render(str: string, color: string): HTMLCanvasElement {
+  const s = str.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), [cv, g] = canvas(s.length * 4 + 2, 7), x0 = 1, y0 = 1;
   const pass = (ox: number, oy: number): void => {
     for (let i = 0; i < s.length; i++) {
       const f = F[s[i]!];
@@ -144,4 +163,5 @@ export function text(g: CanvasRenderingContext2D, str: string, x: number, y: num
   };
   g.fillStyle = '#17131f'; pass(1, 0); pass(-1, 0); pass(0, 1); pass(0, -1);
   g.fillStyle = color; pass(0, 0);
+  return cv;
 }

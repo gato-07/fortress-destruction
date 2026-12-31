@@ -1,30 +1,34 @@
 import { ALL_LIMBS, LIMB, type Body } from './body.ts';
-import { newBrain, think } from './bots.ts';
-import { MACHINE_SIZE, nearSeat, runBuild, stepFly, stepSeat } from './build.ts';
+import { newBrain, runOrder, think } from './bots.ts';
+import { nearSeat, runBuild, stepFly, stepSeat } from './build.ts';
 import {
   consume, detonateC4, dig, fire, hurt, hurtModule, kill, orbital, outline, ragdoll, sees, spawnProj, startReload, stepChunks, stepProjectiles,
   type Chunk, type Projectile, type Src,
 } from './combat.ts';
-import { FORT_W, type Decor, type ModuleType, type Shaft } from './fortress.ts';
+import { FORT_W, MACHINE_SIZE, type Decor, type ModuleType, type Shaft } from './fortress.ts';
 import { LOOSE, M } from './materials.ts';
 import { atan2, clamp, cos, len, Rng, sign, sin } from './math.ts';
 import type { BlastResult, Terrain } from './terrain.ts';
-import { BTN, CMD_BUILD, CMD_BUY, CMD_SELECT, EYE, GUN, HALF_W, MAX_HP, MID, PACK_HP, Unit, UNIT_H, UNIT_W, type Input } from './unit.ts';
+import { BTN, CMD_BUILD, CMD_BUY, CMD_ORDER, CMD_SELECT, EYE, GUN, HALF_W, MAX_HP, MID, PACK_HP, Unit, UNIT_H, UNIT_W, type Input } from './unit.ts';
 import { AMMO_PRICE, fill, MAX_MERCS, newItem, P, W, WEAPONS } from './weapons.ts';
+import { stepVehicle, VEHICLE } from './vehicles.ts';
 import { buildWorld } from './world.ts';
 
 export interface PlayerSetup { name: string; team: 0 | 1; bot: boolean; skill: number }
 export interface MatchConfig { seed: number; biome: number; forts: [number, number]; players: PlayerSetup[]; startGold?: number }
 /** Suceso para sonido, partículas y avisos. No influye en la simulación. */
 export interface GameEvent { t: string; x: number; y: number; a: number; b: number; c: number }
-export interface Module { type: ModuleType; team: 0 | 1; x: number; y: number; w: number; h: number; hp: number; max: number; vy: number; aim: number; cd: number; hitT: number; /** La levantó un jugador. */ built: boolean; /** Desmontada: no deja restos. */ gone: boolean; heat: number }
+export interface Module { type: ModuleType; team: 0 | 1; x: number; y: number; w: number; h: number; hp: number; max: number; vy: number; aim: number; cd: number; hitT: number; /** La levantó un jugador. */ built: boolean; /** Desmontada: no deja restos. */ gone: boolean; heat: number; /** Solo vehículos: velocidad, mando del piloto, lado al que mira y munición. */ vx: number; ix: number; iy: number; face: number; ammo: number; cd2: number; /** Quién lo construyó, o -1. */ owner: number }
 export interface Crate { x: number; y: number; open: boolean; ttl: number }
 export interface Strike { type: number; x: number; t: number; n: number; src: Src }
 
 const SIZE: Partial<Record<ModuleType, [number, number, number]>> = {
   nucleo: [26, 30, 3380], generador: [16, 20, 680], boveda: [22, 18, 780], cuartel: [20, 16, 650], torreta: [16, 14, 440], ...MACHINE_SIZE,
 };
-export const MODULE_NAME: Record<ModuleType, string> = { nucleo: 'Núcleo', generador: 'Generador', boveda: 'Bóveda', cuartel: 'Cuartel', torreta: 'Torreta', canon: 'Cañón', mortero_fijo: 'Mortero', ametralladora: 'Ametralladora', autotorreta: 'Torreta automática', extractor: 'Extractor', trampolin: 'Trampolín' };
+export const MODULE_NAME: Record<ModuleType, string> = { nucleo: 'Núcleo', generador: 'Generador', boveda: 'Bóveda', cuartel: 'Cuartel', torreta: 'Torreta', canon: 'Cañón', mortero_fijo: 'Mortero', ametralladora: 'Ametralladora', autotorreta: 'Torreta automática', extractor: 'Extractor', trampolin: 'Trampolín', helicoptero: 'Helicóptero', zepelin: 'Zepelín', topo: 'Topo mecánico' };
+export function newModule(type: ModuleType, team: 0 | 1, x: number, y: number, w: number, h: number, hp: number, built: boolean): Module {
+  return { type, team, x, y, w, h, hp, max: hp, vy: 0, aim: team === 0 ? 0 : 3.14159, cd: 0, hitT: -999, built, gone: false, heat: 0, vx: 0, ix: 0, iy: 0, face: team === 0 ? 1 : -1, ammo: VEHICLE[type]?.ammo ?? 0, cd2: 0, owner: -1 };
+}
 export const G = 0.28;
 export const SUDDEN_DEATH = 60 * 60 * 8;
 const MERC_NAMES = ['Bruno', 'Greta', 'Tuerca', 'Mella', 'Rufo', 'Zarza'];
@@ -63,7 +67,7 @@ export class Sim {
     this.gates = [wx(0, plans[0].gateX), wx(1, plans[1].gateX)];
     for (const team of [0, 1] as const) for (const m of plans[team].modules) {
       const [w, h, hp] = SIZE[m.type]!;
-      this.modules.push({ type: m.type, team, x: wx(team, m.x), y: terrain.ground + m.y, w, h, hp, max: hp, vy: 0, aim: team === 0 ? 0 : 3.14159, cd: 0, hitT: -999, built: false, gone: false, heat: 0 });
+      this.modules.push(newModule(m.type, team, wx(team, m.x), terrain.ground + m.y, w, h, hp, false));
     }
     for (const p of cfg.players) this.addUnit(p.name, p.team, p.bot, p.skill, false);
     terrain.updateSupport();
@@ -183,7 +187,7 @@ export class Sim {
     this.stepBodies();
     this.stepModules();
     this.terrain.stepLoose(this.tick);
-    if (this.terrain.supportDirty && this.tick % 6 === 0) this.collapse();
+    if (this.terrain.supportDirty && this.tick % 10 === 0) this.collapse();
     if (this.winner === null) this.checkWin();
   }
 
@@ -205,7 +209,8 @@ export class Sim {
 
   private stepUnit(u: Unit, inp: Input): void {
     for (const c of inp.c ?? []) {
-      if (c >= CMD_BUILD) runBuild(this, u, c);
+      if (c >= CMD_ORDER) runOrder(this, u, c);
+      else if (c >= CMD_BUILD) runBuild(this, u, c);
       else if (c >= CMD_SELECT) this.select(u, c - CMD_SELECT);
       else if (c >= CMD_BUY) this.buy(u, c - CMD_BUY);
     }
@@ -399,6 +404,7 @@ export class Sim {
   private stepModules(): void {
     const t = this.terrain;
     this.modules.forEach((m, i) => {
+      if (VEHICLE[m.type]) { if (m.hp > 0) stepVehicle(this, m, i); return; }
       const x0 = Math.floor(m.x - m.w / 2), row = (y: number): boolean => {
         for (let x = x0; x < x0 + m.w; x++) if (t.solid(x, y)) return true;
         return false;
@@ -493,7 +499,8 @@ export class Sim {
     const add = (v: number): void => { f[0] = v; h = Math.imul(h ^ q[0]!, 16777619); h = Math.imul(h ^ q[1]!, 16777619); };
     add(this.tick); add(this.rng.s); add(this.projs.length); add(this.chunks.length); add(this.bodies.length);
     for (const u of this.units) { add(u.x); add(u.y); add(u.hp); add(u.gold); add(u.pack); add(u.fuel); add(u.leapT); add(u.climb ? 1 : 0); for (const it of u.inv) { add(it.id); add(it.ammo); add(it.res ?? 0); } }
-    for (const m of this.modules) { add(m.hp); add(m.x); add(m.y); }
+    for (const m of this.modules) { add(m.hp); add(m.x); add(m.y); add(m.vx); add(m.vy); add(m.ammo); }
+    for (const u of this.units) if (u.brain) { add(u.brain.order); add(u.brain.ox); add(u.brain.oy); }
     const { mat } = this.terrain;
     for (let i = 0; i < mat.length; i += 3) h = Math.imul(h ^ mat[i]!, 16777619);
     return h >>> 0;
